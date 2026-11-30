@@ -1,14 +1,5 @@
-//le lieux de residence de l'ip
+export const PORT_CATALOGUE = 8080;
 
-import AsyncStorage from '@react-native-async-storage/async-storage'
+export const CATALOGUE_PATH = '/catalog.json';
 
-const HOST_KEY = 'serverHost';
-export const PORT_CATALOGUE = 8000;
-
-export default function readHost(): Promise<string | null> {
-    return AsyncStorage.getItem(HOST_KEY);
-}
-
-export async function writeHost(host: string): Promise<void> {
-    await AsyncStorage.setItem(HOST_KEY, host.trim())
-}
+export const SERVER_REQUEST_TIMEOUT_MS = 5000;

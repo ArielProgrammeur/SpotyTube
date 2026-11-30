@@ -49,3 +49,6 @@ backend/.env
 # Local databases
 *.sqlite
 *.sqlite3
+
+# Fichiers HLS VOD générés
+media/hls-vod/

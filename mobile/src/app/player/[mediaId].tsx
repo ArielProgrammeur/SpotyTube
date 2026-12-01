@@ -1,5 +1,5 @@
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -30,6 +30,7 @@ import { loadCatalogue, urlMedia } from '@/services/api';
 import { serverStorage } from '@/features/servers/services/serverStorage';
 
 import WebRtcPlayer from '@/features/player/components/webRtcPlayer';
+import VlcRtspPlayer from '@/features/player/components/vlcRtspPlayer';
 
 import type { MediaServer } from '@/features/servers/types/server.types';
 import type {
@@ -46,7 +47,7 @@ import { formateDuration } from '@/utils/format';
 
 type VideoProtocol = Extract<
   Protocole,
-  'http' | 'hls' | 'hls_vod' | 'webrtc'
+  'http' | 'hls' | 'hls_vod' | 'rtsp' | 'webrtc'
 >;
 
 type VideoPlayerInstance = ReturnType<typeof useVideoPlayer>;
@@ -62,6 +63,7 @@ interface PlaybackContext {
 
 interface ProtocolSelectorProps {
   readonly media: Media;
+  readonly catalogue: Catalogue;
   readonly selectedProtocol: VideoProtocol;
   readonly disabled: boolean;
   readonly onSelect: (protocol: VideoProtocol) => void;
@@ -72,6 +74,7 @@ interface VideoContentProps {
   readonly protocol: VideoProtocol;
   readonly player: VideoPlayerInstance;
   readonly loading: boolean;
+  readonly onRtspError: (message: string) => void;
 }
 
 interface AudioContentProps {
@@ -97,6 +100,7 @@ const VIDEO_PROTOCOLS: {
   { value: 'http', label: 'HTTP' },
   { value: 'hls_vod', label: 'HLS VOD' },
   { value: 'hls', label: 'HLS Live' },
+  { value: 'rtsp', label: 'RTSP' },
   { value: 'webrtc', label: 'WebRTC' },
 ];
 
@@ -149,6 +153,18 @@ function getInitialProtocol(media: Media): VideoProtocol {
     return 'hls';
   }
 
+  if (media.paths.http) {
+    return 'http';
+  }
+
+  if (media.paths.rtsp) {
+    return 'rtsp';
+  }
+
+  if (media.paths.webrtc) {
+    return 'webrtc';
+  }
+
   return 'http';
 }
 
@@ -159,6 +175,7 @@ function getProtocolDescription(
     http: 'Lecture directe du fichier vidéo.',
     hls_vod: 'Streaming HLS à la demande avec durée fixe.',
     hls: 'Streaming HLS continu via MediaMTX.',
+    rtsp: 'Streaming RTSP natif via VLC et MediaMTX.',
     webrtc: 'Streaming interactif à faible latence via WebRTC.',
   };
 
@@ -176,17 +193,14 @@ function getErrorMessage(
   return fallback;
 }
 
-// ==================================================
-// GESTION DE LA LECTURE
-// ==================================================
-
 async function startVideoPlayback(
   context: PlaybackContext,
   protocol: VideoProtocol,
   player: VideoPlayerInstance,
   isActive: () => boolean,
 ): Promise<void> {
-  if (protocol === 'webrtc') {
+
+  if (protocol === 'rtsp' || protocol === 'webrtc') {
     return;
   }
 
@@ -261,12 +275,9 @@ async function startPlayback(
   startAudioPlayback(context, audioPlayer);
 }
 
-// ==================================================
-// SELECTEUR DE PROTOCOLE
-// ==================================================
-
 function ProtocolSelector({
   media,
+  catalogue,
   selectedProtocol,
   disabled,
   onSelect,
@@ -280,7 +291,8 @@ function ProtocolSelector({
       <View style={styles.protocolControls}>
         {VIDEO_PROTOCOLS.map((protocol) => {
           const available = Boolean(
-            media.paths[protocol.value],
+            media.paths[protocol.value] &&
+            catalogue.protocols[protocol.value],
           );
 
           const selected =
@@ -324,15 +336,12 @@ function ProtocolSelector({
   );
 }
 
-// ==================================================
-// LECTEUR VIDEO
-// ==================================================
-
 function VideoContent({
   context,
   protocol,
   player,
   loading,
+  onRtspError,
 }: VideoContentProps) {
   const { media } = context;
 
@@ -340,6 +349,33 @@ function VideoContent({
 
   if (media.width && media.height) {
     aspectRatio = media.width / media.height;
+  }
+
+  if (protocol === 'rtsp') {
+    const uri = urlMedia(
+      context.server,
+      context.catalogue,
+      'rtsp',
+      media,
+    );
+
+    if (!uri) {
+      return (
+        <Text style={styles.errorText}>
+          Flux RTSP indisponible.
+        </Text>
+      );
+    }
+
+    return (
+      <VlcRtspPlayer
+        key={uri}
+        uri={uri}
+        title={media.title}
+        aspectRatio={aspectRatio}
+        onError={onRtspError}
+      />
+    );
   }
 
   if (protocol === 'webrtc') {
@@ -394,10 +430,6 @@ function VideoContent({
     </View>
   );
 }
-
-// ==================================================
-// LECTEUR AUDIO
-// ==================================================
 
 function AudioContent({
   status,
@@ -468,10 +500,6 @@ function AudioContent({
   );
 }
 
-// ==================================================
-// AFFICHAGE DES ERREURS
-// ==================================================
-
 function PlayerError({
   message,
   onFallback,
@@ -499,10 +527,6 @@ function PlayerError({
     </View>
   );
 }
-
-// ==================================================
-// ECRAN PRINCIPAL
-// ==================================================
 
 export default function PlayerScreen() {
   const router = useRouter();
@@ -577,7 +601,6 @@ export default function PlayerScreen() {
     };
   }, [mediaId]);
 
-  // Synchronisation des lecteurs avec le média et le protocole.
   useEffect(() => {
     if (!context) return;
 
@@ -618,11 +641,15 @@ export default function PlayerScreen() {
     audioPlayer,
   ]);
 
-  // Actions utilisateur.
   const handleSelectProtocol = (
     protocol: VideoProtocol,
   ) => {
-    if (!context?.media.paths[protocol]) return;
+    if (
+      !context?.media.paths[protocol] ||
+      !context.catalogue.protocols[protocol]
+    ) {
+      return;
+    }
 
     setError(null);
     setSelectedProtocol(protocol);
@@ -634,6 +661,13 @@ export default function PlayerScreen() {
     setError(null);
     setSelectedProtocol('http');
   };
+
+  const handleRtspError = useCallback(
+    (message: string) => {
+      setError(message);
+    },
+    [],
+  );
 
   const handleAudioPlayback = () => {
     if (audioStatus.playing) {
@@ -662,14 +696,12 @@ export default function PlayerScreen() {
     void audioPlayer.seekTo(position);
   };
 
-  // Vérification du mode de secours.
   const canUseHttpFallback = Boolean(
     context?.media.type === 'video' &&
     selectedProtocol !== 'http' &&
     context?.media.paths.http,
   );
 
-  // Affichage du chargement.
   if (loading) {
     return (
       <View style={styles.fullStateContainer}>
@@ -682,7 +714,6 @@ export default function PlayerScreen() {
     );
   }
 
-  // Affichage d'une erreur initiale.
   if (!context) {
     return (
       <View style={styles.container}>
@@ -702,13 +733,15 @@ export default function PlayerScreen() {
     );
   }
 
-  const { media, serverName } = context;
+  const { media, serverName, catalogue } = context;
 
   const isVideo = media.type === 'video';
 
   const isLive = isVideo && selectedProtocol === 'hls';
 
   const isWebRtc = isVideo && selectedProtocol === 'webrtc';
+
+  const isRtsp = isVideo && selectedProtocol === 'rtsp';
 
   return (
     <ScrollView contentContainerStyle={styles.container}>
@@ -742,6 +775,7 @@ export default function PlayerScreen() {
         {isVideo && (
           <ProtocolSelector
             media={media}
+            catalogue={catalogue}
             selectedProtocol={selectedProtocol}
             disabled={videoStatus.status === 'loading'}
             onSelect={handleSelectProtocol}
@@ -754,6 +788,7 @@ export default function PlayerScreen() {
             protocol={selectedProtocol}
             player={videoPlayer}
             loading={videoStatus.status === 'loading'}
+            onRtspError={handleRtspError}
           />
         ) : (
           <AudioContent
@@ -777,6 +812,7 @@ export default function PlayerScreen() {
 
         {isVideo &&
           !isWebRtc &&
+          !isRtsp &&
           videoStatus.status === 'error' && (
             <Text style={styles.errorText}>
               Le lecteur vidéo a rencontré une erreur.
@@ -786,10 +822,6 @@ export default function PlayerScreen() {
     </ScrollView>
   );
 }
-
-// ==================================================
-// STYLES
-// ==================================================
 
 const styles = StyleSheet.create({
   container: {

@@ -1,7 +1,8 @@
 
 import { colors } from './colors';
 import { typography } from './typography';
-import { spacing, radius } from './spacing';
+import { spacing } from './spacing';
+import { radius } from './radius';
 
 export const theme = {
   colors,

@@ -17,15 +17,10 @@ export const tokenStorage = {
     accessToken: string,
     refreshToken: string,
   ): Promise<void> {
-    await SecureStore.setItemAsync(
-      ACCESS_TOKEN_KEY,
-      accessToken,
-    );
-
-    await SecureStore.setItemAsync(
-      REFRESH_TOKEN_KEY,
-      refreshToken,
-    );
+    await Promise.all([
+      SecureStore.setItemAsync(ACCESS_TOKEN_KEY, accessToken),
+      SecureStore.setItemAsync(REFRESH_TOKEN_KEY, refreshToken),
+    ]);
   },
 
   async clearTokens(): Promise<void> {

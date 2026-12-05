@@ -1,10 +1,10 @@
-
 import { useEffect } from 'react';
 
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import * as SplashScreen from 'expo-splash-screen';
 import { Provider } from 'react-redux';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import {
   useFonts,
@@ -16,12 +16,9 @@ import {
 
 import { store } from '../store';
 import { useAppSelector } from '@/store/hooks';
-
 import AuthSessionManager from '@/features/auth/components/AuthSessionManager';
-
 import { colors } from '@/theme/colors';
 
-// Maintient le splash natif visible jusqu'au chargement des polices.
 void SplashScreen.preventAutoHideAsync();
 
 function RootNavigator() {
@@ -52,7 +49,6 @@ function RootNavigator() {
         redirectTo="/(auth)/login"
       >
         <Stack.Screen name="(tabs)" />
-
         <Stack.Screen
           name="player/[mediaId]"
           options={{
@@ -75,22 +71,24 @@ export default function RootLayout() {
 
   useEffect(() => {
     if (fontsLoaded || fontError) {
-      SplashScreen.hide();
+      void SplashScreen.hideAsync();
     }
   }, [fontsLoaded, fontError]);
 
-  // On n'affiche aucun écran avant que les polices soient prêtes.
   if (!fontsLoaded && !fontError) {
     return null;
   }
 
   return (
-    <Provider store={store}>
-      <StatusBar style="light" />
-
-      <AuthSessionManager>
-        <RootNavigator />
-      </AuthSessionManager>
-    </Provider>
+    <SafeAreaProvider>
+      <Provider store={store}>
+        <StatusBar
+          style="light"
+        />
+        <AuthSessionManager>
+          <RootNavigator />
+        </AuthSessionManager>
+      </Provider>
+    </SafeAreaProvider>
   );
 }

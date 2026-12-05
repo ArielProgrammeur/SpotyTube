@@ -17,6 +17,7 @@ logs/
 # Sauvegardes et secrets
 *.bak
 *.tmp
+*.backup-*
 .env
 
 # Python, Node, Expo

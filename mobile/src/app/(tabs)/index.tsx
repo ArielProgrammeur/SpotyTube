@@ -1,558 +1,787 @@
-
-import { useCallback, useState } from 'react';
-
+import {
+  useCallback,
+  useDeferredValue,
+  useMemo,
+  useState,
+} from 'react';
 import {
   ActivityIndicator,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+
+import { useFocusEffect, useRouter } from 'expo-router';
 
 import {
-  useFocusEffect,
-  useRouter,
-} from 'expo-router';
-
-import {
-  AlertCircle,
+  AlertCircle as AlertCircleIcon,
+  Library,
+  Music2,
   RefreshCw,
+  Search,
   Server,
   Video,
-  Music2,
+  Wifi,
 } from 'lucide-react-native';
 
-import { colors } from '@/theme/colors';
-
-import {
-  loadCatalogue,
-  urlMediaAsset,
-} from '@/services/api';
-
-import { serverStorage } from '@/features/servers/services/serverStorage';
-
-import type { MediaServer } from '@/features/servers/types/server.types';
-import type { Catalogue, Media } from '@/types/catalogue';
-
+import AppLogo from '@/components/branding/AppLogo';
 import CarteMedia from '@/components/CarteMedia';
+
+import { colors } from '@/theme/colors';
+import { fontFamilies } from '@/theme/typography';
+import { spacing } from '@/theme/spacing';
+import { radius } from '@/theme/radius';
+
+import { getApiErrorMessage } from '@/core/api/apiErrors';
+
+import { activeServerStorage } from '@/features/servers/services/activeServerStorage';
+import { useListServersQuery } from '@/features/servers/services/serverApi';
+import { buildServerAssetUrl } from '@/features/servers/utils/serverUrls';
+
+import { useListMediaQuery } from '@/features/media/services/mediaApi';
+import type {
+  MediaItem,
+  MediaType,
+} from '@/features/media/types/media.types';
+
+type CategoryFilter = 'all' | MediaType;
+
+const CATEGORY_FILTERS: { id: CategoryFilter; label: string }[] = [
+  { id: 'all', label: 'Tout' },
+  { id: 'video', label: 'Vidéos' },
+  { id: 'audio', label: 'Musiques' },
+];
 
 export default function DiscoverScreen() {
   const router = useRouter();
 
-  const [server, setServer] = useState<MediaServer | null>(null);
-  const [catalogue, setCatalogue] = useState<Catalogue | null>(null);
+  const [activeServerId, setActiveServerId] = useState<string | null>(null);
+  const [hasLoadedActiveServer, setHasLoadedActiveServer] = useState(false);
+  const [search, setSearch] = useState('');
+  const [category, setCategory] = useState<CategoryFilter>('all');
 
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const deferredSearch = useDeferredValue(search);
+  const trimmedQuery = deferredSearch.trim();
 
+  const {
+    data: servers = [],
+    isLoading: serversLoading,
+    isFetching: serversFetching,
+    error: serversError,
+    refetch: refetchServers,
+  } = useListServersQuery();
 
-const chargerDonnees = useCallback(
-  async (isActive: () => boolean = () => true) => {
-    setIsLoading(true);
-    setError(null);
+  const activeServer = useMemo(
+    () => servers.find((server) => server.id === activeServerId) ?? null,
+    [servers, activeServerId],
+  );
 
-    try {
-      const savedServers = await serverStorage.getAll();
-      const activeId = await serverStorage.getActiveId();
-
-      const activeServer =
-        savedServers.find((item) => item.id === activeId) ?? null;
-
-      if (!isActive()) return;
-
-      setServer(activeServer);
-
-      if (!activeServer) {
-        setCatalogue(null);
-        return;
+  const mediaArgs = activeServer
+    ? {
+        serverId: activeServer.id,
+        pageSize: 100,
+        type: category === 'all' ? undefined : category,
+        query: trimmedQuery || undefined,
       }
+    : undefined;
 
-      const data = await loadCatalogue(activeServer);
+  const {
+    data: mediaPage,
+    isLoading: mediaLoading,
+    isFetching: mediaFetching,
+    error: mediaError,
+    refetch: refetchMedia,
+  } = useListMediaQuery(mediaArgs, {
+    skip: activeServer === null,
+  });
 
-      if (!isActive()) return;
+  useFocusEffect(
+    useCallback(() => {
+      let isActive = true;
 
-      setCatalogue(data);
-    } catch (error: unknown) {
-      if (!isActive()) return;
+      void activeServerStorage
+        .getActiveId()
+        .then((id) => {
+          if (!isActive) return;
+          setActiveServerId(id);
+        })
+        .finally(() => {
+          if (isActive) setHasLoadedActiveServer(true);
+        });
 
-      setCatalogue(null);
-      setError(
-        error instanceof Error
-          ? error.message
-          : 'Impossible de charger le catalogue.',
-      );
-    } finally {
-      if (isActive()) {
-        setIsLoading(false);
-      }
+      return () => {
+        isActive = false;
+      };
+    }, []),
+  );
+
+  const handleRefresh = useCallback(() => {
+    void refetchServers();
+
+    if (activeServer) {
+      void refetchMedia();
     }
-  },
-  [],
-);
+  }, [activeServer, refetchMedia, refetchServers]);
 
-useFocusEffect(
-  useCallback(() => {
-    let isActive = true;
-
-    void chargerDonnees(() => isActive);
-
-    return () => {
-      isActive = false;
-    };
-  }, [chargerDonnees]),
-);
-
-  const handleRefresh = () => {
-    void chargerDonnees();
-  };
-
-  const handleOpenMedia = (media: Media): void => {
+  const handleOpenMedia = (media: MediaItem): void => {
     router.push({
       pathname: '/player/[mediaId]',
-      params: {
-        mediaId: media.id,
-      },
+      params: { mediaId: media.id },
     });
   };
 
-  const getThumbnailUrl = (media: Media): string | null => {
-    if (!server || !catalogue || !media.thumbnail) {
-      return null;
-    }
+  const serversById = useMemo(
+    () => new Map(servers.map((server) => [server.id, server] as const)),
+    [servers],
+  );
 
-    try {
-      return urlMediaAsset(
-        server,
-        catalogue,
-        media.thumbnail,
-      );
-    } catch {
-      return null;
-    }
-  };
+  const getThumbnailUrl = (media: MediaItem): string | null =>
+    buildServerAssetUrl(
+      serversById.get(media.serverId),
+      media.thumbnailPath,
+    );
 
-  const videos = catalogue
-    ? catalogue.items.filter((item) => item.type === 'video')
-    : [];
+  const items = mediaPage?.items ?? [];
+  const videos = items.filter((item) => item.type === 'video');
+  const audios = items.filter((item) => item.type === 'audio');
+  const totalMedia = mediaPage?.total ?? 0;
+  const isTruncated =
+    mediaPage !== undefined && mediaPage.total > items.length;
 
-  const audios = catalogue
-    ? catalogue.items.filter((item) => item.type === 'audio')
-    : [];
+  const isLoading =
+    serversLoading ||
+    !hasLoadedActiveServer ||
+    (activeServer !== null && mediaLoading);
+
+  const isRefreshing =
+    (serversFetching && !serversLoading) ||
+    (mediaFetching && !mediaLoading);
+
+  const requestError = mediaError ?? serversError;
+  const errorMessage = requestError
+    ? getApiErrorMessage(requestError)
+    : null;
+
+  const libraryDescription = isTruncated
+    ? `Affichage des ${items.length} premiers médias sur ${totalMedia}.`
+    : 'Tous vos contenus multimédias.';
 
   return (
-    <ScrollView
-      style={styles.container}
-      contentContainerStyle={styles.content}
-      showsVerticalScrollIndicator={false}
-    >
-      <View style={styles.header}>
-        <Text style={styles.eyebrow}>
-          VOTRE UNIVERS MULTIMÉDIA
-        </Text>
-
-        <Text style={styles.title}>
-          Découvrir
-        </Text>
-
-        <Text style={styles.description}>
-          Retrouvez les films, vidéos et musiques disponibles sur votre réseau local.
-        </Text>
-      </View>
-
-      {server && (
-        <View style={styles.serverBanner}>
-          <View style={styles.serverIcon}>
-            <Server
-              size={21}
-              color={colors.brand.primary}
-            />
-          </View>
-
-          <View style={styles.serverInfo}>
-            <Text style={styles.serverLabel}>
-              SERVEUR ACTIF
-            </Text>
-
-            <Text style={styles.serverName}>
-              {server.name}
-            </Text>
-
-            <Text style={styles.serverAddress}>
-              {server.host}:{server.cataloguePort}
-            </Text>
-          </View>
-
-          <Pressable
-            onPress={handleRefresh}
-            style={styles.refreshButton}
-            accessibilityRole="button"
-            accessibilityLabel="Actualiser le catalogue"
-          >
-            <RefreshCw
-              size={19}
-              color={colors.brand.primary}
-            />
-          </Pressable>
-        </View>
-      )}
-
-      {isLoading && (
-        <View style={styles.stateContainer}>
-          <ActivityIndicator
-            size="large"
-            color={colors.brand.primary}
+    <SafeAreaView style={styles.safeArea} edges={['top']}>
+      <ScrollView
+        style={styles.container}
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={isRefreshing}
+            onRefresh={handleRefresh}
+            tintColor={colors.brand.primary}
+            colors={[colors.brand.primary]}
+            progressBackgroundColor={colors.background.elevated}
           />
-
-          <Text style={styles.stateText}>
-            Chargement du catalogue multimédia...
-          </Text>
-        </View>
-      )}
-
-      {!isLoading && error !== null && (
-        <View style={styles.stateCard}>
-          <AlertCircle
-            size={34}
-            color={colors.status.error}
-          />
-
-          <Text style={styles.stateTitle}>
-            Impossible de charger le catalogue
-          </Text>
-
-          <Text style={styles.stateText}>
-            {error}
-          </Text>
-
-          <Pressable
-            style={styles.primaryButton}
-            onPress={handleRefresh}
-          >
-            <Text style={styles.primaryButtonText}>
-              Réessayer
-            </Text>
-          </Pressable>
-        </View>
-      )}
-
-      {!isLoading && error === null && server === null && (
-        <View style={styles.stateCard}>
-          <Server
-            size={38}
-            color={colors.brand.primary}
-          />
-
-          <Text style={styles.stateTitle}>
-            Aucun serveur sélectionné
-          </Text>
-
-          <Text style={styles.stateText}>
-            Ajoutez un serveur multimédia et sélectionnez-le pour découvrir son catalogue.
-          </Text>
-
-          <Pressable
-            style={styles.primaryButton}
-            onPress={() => router.push('/(tabs)/servers')}
-          >
-            <Text style={styles.primaryButtonText}>
-              Gérer mes serveurs
-            </Text>
-          </Pressable>
-        </View>
-      )}
-
-      {!isLoading && error === null && catalogue !== null && (
-        <>
-          <View style={styles.catalogueSummary}>
-            <Text style={styles.catalogueTitle}>
-              Votre bibliothèque
-            </Text>
-
-            <Text style={styles.catalogueCount}>
-              {catalogue.items.length} média(s)
-            </Text>
+        }
+      >
+        <View style={styles.brandHeader}>
+          <AppLogo variant="wordmark" width={176} />
+          <View style={styles.lanBadge}>
+            <Wifi size={14} color={colors.brand.accent} />
+            <Text style={styles.lanBadgeText}>LAN DIRECT</Text>
           </View>
+        </View>
 
-          {catalogue.items.length === 0 && (
-            <View style={styles.emptyCatalog}>
-              <Video
-                color={colors.text.muted}
-                size={33}
+        <View style={styles.hero}>
+          <Text style={styles.eyebrow}>VOTRE BIBLIOTHÈQUE</Text>
+          <Text style={styles.heroTitle}>
+            Tout votre univers,{'\n'}au même endroit.
+          </Text>
+          <Text style={styles.heroDescription}>
+            Retrouvez vos vidéos et musiques accessibles depuis votre réseau
+            local.
+          </Text>
+        </View>
+
+        {activeServer && (
+          <View style={styles.serverBanner}>
+            <View style={styles.serverIcon}>
+              <Server size={21} color={colors.brand.primary} />
+            </View>
+            <View style={styles.serverInfo}>
+              <Text style={styles.serverLabel}>SERVEUR SÉLECTIONNÉ</Text>
+              <Text style={styles.serverName} numberOfLines={1}>
+                {activeServer.name}
+              </Text>
+              <Text style={styles.serverAddress}>
+                {activeServer.host}:{activeServer.port}
+              </Text>
+            </View>
+            <Pressable
+              onPress={handleRefresh}
+              disabled={isRefreshing}
+              style={({ pressed }) => [
+                styles.refreshButton,
+                pressed && styles.buttonPressed,
+                isRefreshing && styles.disabledButton,
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel="Actualiser la bibliothèque"
+              accessibilityState={{
+                disabled: isRefreshing,
+                busy: isRefreshing,
+              }}
+            >
+              {isRefreshing ? (
+                <ActivityIndicator color={colors.brand.primary} size="small" />
+              ) : (
+                <RefreshCw size={19} color={colors.brand.primary} />
+              )}
+            </Pressable>
+          </View>
+        )}
+
+        {activeServer && (
+          <View style={styles.filters}>
+            <View style={styles.searchField}>
+              <Search size={17} color={colors.text.muted} />
+              <TextInput
+                style={styles.searchInput}
+                value={search}
+                onChangeText={setSearch}
+                placeholder="Rechercher un média..."
+                placeholderTextColor={colors.text.muted}
+                autoCapitalize="none"
+                autoCorrect={false}
+                returnKeyType="search"
+                accessibilityLabel="Rechercher dans la bibliothèque"
               />
-
-              <Text style={styles.stateTitle}>
-                Bibliothèque vide
-              </Text>
-
-              <Text style={styles.stateText}>
-                Aucun média n&apos;est actuellement disponible sur ce serveur.
-              </Text>
             </View>
-          )}
 
-          {/* Videos */}
-          {videos.length > 0 && (
-            <View style={styles.mediaSection}>
-              <View style={styles.sectionHeader}>
-                <View style={styles.sectionTitleContainer}>
-                  <Video
-                    size={19}
-                    color={colors.brand.primary}
-                  />
+            <View style={styles.categoryRow}>
+              {CATEGORY_FILTERS.map((filter) => {
+                const selected = category === filter.id;
 
-                  <Text style={styles.sectionTitle}>
-                    Vidéos
+                return (
+                  <Pressable
+                    key={filter.id}
+                    onPress={() => setCategory(filter.id)}
+                    style={({ pressed }) => [
+                      styles.categoryChip,
+                      selected && styles.categoryChipActive,
+                      pressed && styles.buttonPressed,
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected }}
+                  >
+                    <Text
+                      style={[
+                        styles.categoryChipText,
+                        selected && styles.categoryChipTextActive,
+                      ]}
+                    >
+                      {filter.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        )}
+
+        {isLoading && (
+          <View style={styles.stateContainer}>
+            <ActivityIndicator size="large" color={colors.brand.primary} />
+            <Text style={styles.stateText}>
+              Chargement de votre bibliothèque...
+            </Text>
+          </View>
+        )}
+
+        {!isLoading && errorMessage !== null && (
+          <View style={styles.stateCard}>
+            <View style={styles.stateIcon}>
+              <AlertCircleIcon size={27} color={colors.status.error} />
+            </View>
+            <Text style={styles.stateTitle}>
+              Impossible de charger la bibliothèque
+            </Text>
+            <Text style={styles.stateText}>{errorMessage}</Text>
+            <Pressable
+              style={({ pressed }) => [
+                styles.primaryButton,
+                pressed && styles.primaryButtonPressed,
+              ]}
+              onPress={handleRefresh}
+              accessibilityRole="button"
+            >
+              <Text style={styles.primaryButtonText}>Réessayer</Text>
+            </Pressable>
+          </View>
+        )}
+
+        {!isLoading && errorMessage === null && activeServer === null && (
+          <View style={styles.stateCard}>
+            <View style={styles.stateIcon}>
+              <Server size={29} color={colors.brand.primary} />
+            </View>
+            <Text style={styles.stateTitle}>
+              {servers.length === 0
+                ? 'Aucun serveur enregistré'
+                : 'Aucun serveur sélectionné'}
+            </Text>
+            <Text style={styles.stateText}>
+              {servers.length === 0
+                ? 'Ajoutez un serveur multimédia pour accéder à votre bibliothèque locale.'
+                : 'Choisissez un serveur dans la liste pour afficher sa bibliothèque.'}
+            </Text>
+            <Pressable
+              style={({ pressed }) => [
+                styles.primaryButton,
+                pressed && styles.primaryButtonPressed,
+              ]}
+              onPress={() => router.push('/(tabs)/servers')}
+              accessibilityRole="button"
+            >
+              <Text style={styles.primaryButtonText}>Gérer mes serveurs</Text>
+            </Pressable>
+          </View>
+        )}
+
+        {!isLoading &&
+          errorMessage === null &&
+          activeServer !== null &&
+          mediaPage !== undefined && (
+            <>
+              <View style={styles.libraryHeader}>
+                <View style={styles.libraryHeading}>
+                  <Text style={styles.libraryTitle}>Votre bibliothèque</Text>
+                  <Text style={styles.libraryDescription}>
+                    {libraryDescription}
                   </Text>
                 </View>
-
-                <Text style={styles.sectionCount}>
-                  {videos.length}
-                </Text>
-              </View>
-
-              {videos.map((media) => (
-                <CarteMedia
-                  key={media.id}
-                  media={media}
-                  thumbnailUrl={getThumbnailUrl(media)}
-                  onPress={() => handleOpenMedia(media)}
-                />
-              ))}
-            </View>
-          )}
-
-          {/* Audio */}
-          {audios.length > 0 && (
-            <View style={styles.mediaSection}>
-              <View style={styles.sectionHeader}>
-                <View style={styles.sectionTitleContainer}>
-                  <Music2
-                    size={19}
-                    color={colors.brand.primary}
-                  />
-
-                  <Text style={styles.sectionTitle}>
-                    Musiques
+                <View style={styles.mediaCountBadge}>
+                  <Text style={styles.mediaCount}>
+                    {totalMedia} {totalMedia > 1 ? 'médias' : 'média'}
                   </Text>
                 </View>
-
-                <Text style={styles.sectionCount}>
-                  {audios.length}
-                </Text>
               </View>
 
-              {audios.map((media) => (
-                <CarteMedia
-                  key={media.id}
-                  media={media}
-                  thumbnailUrl={getThumbnailUrl(media)}
-                  onPress={() => handleOpenMedia(media)}
-                />
-              ))}
-            </View>
-          )}
-        </>
-      )}
+              <View style={styles.statsRow}>
+                <View style={styles.statCard}>
+                  <View style={styles.statIcon}>
+                    <Library size={18} color={colors.text.primary} />
+                  </View>
+                  <Text style={styles.statValue}>{totalMedia}</Text>
+                  <Text style={styles.statLabel}>MÉDIAS</Text>
+                </View>
+                <View style={styles.statCard}>
+                  <View style={styles.statIcon}>
+                    <Video size={18} color={colors.brand.primary} />
+                  </View>
+                  <Text style={styles.statValue}>{videos.length}</Text>
+                  <Text style={styles.statLabel}>VIDÉOS</Text>
+                </View>
+                <View style={styles.statCard}>
+                  <View style={styles.statIcon}>
+                    <Music2 size={18} color={colors.brand.primary} />
+                  </View>
+                  <Text style={styles.statValue}>{audios.length}</Text>
+                  <Text style={styles.statLabel}>AUDIOS</Text>
+                </View>
+              </View>
 
-      <Text style={styles.footer}>
-        SpotyTube · Bibliothèque multimédia locale
-      </Text>
-    </ScrollView>
+              {totalMedia === 0 && (
+                <View style={styles.emptyCatalog}>
+                  <View style={styles.stateIcon}>
+                    <Library size={29} color={colors.text.muted} />
+                  </View>
+                  <Text style={styles.stateTitle}>
+                    {trimmedQuery.length > 0
+                      ? 'Aucun résultat'
+                      : 'Bibliothèque vide'}
+                  </Text>
+                  <Text style={styles.stateText}>
+                    {trimmedQuery.length > 0
+                      ? 'Aucun média ne correspond à votre recherche.'
+                      : 'Aucun média n’est actuellement disponible sur ce serveur. Lancez une synchronisation depuis l’écran Serveurs.'}
+                  </Text>
+                </View>
+              )}
+
+              {videos.length > 0 && (
+                <View style={styles.mediaSection}>
+                  <View style={styles.sectionHeader}>
+                    <View style={styles.sectionTitleContainer}>
+                      <Video size={19} color={colors.brand.primary} />
+                      <Text style={styles.sectionTitle}>Vidéos</Text>
+                    </View>
+                    <Text style={styles.sectionCount}>{videos.length}</Text>
+                  </View>
+                  {videos.map((media) => (
+                    <CarteMedia
+                      key={media.id}
+                      media={media}
+                      thumbnailUrl={getThumbnailUrl(media)}
+                      onPress={() => handleOpenMedia(media)}
+                    />
+                  ))}
+                </View>
+              )}
+
+              {audios.length > 0 && (
+                <View style={styles.mediaSection}>
+                  <View style={styles.sectionHeader}>
+                    <View style={styles.sectionTitleContainer}>
+                      <Music2 size={19} color={colors.brand.primary} />
+                      <Text style={styles.sectionTitle}>Musiques</Text>
+                    </View>
+                    <Text style={styles.sectionCount}>{audios.length}</Text>
+                  </View>
+                  {audios.map((media) => (
+                    <CarteMedia
+                      key={media.id}
+                      media={media}
+                      thumbnailUrl={getThumbnailUrl(media)}
+                      onPress={() => handleOpenMedia(media)}
+                    />
+                  ))}
+                </View>
+              )}
+            </>
+          )}
+
+        <Text style={styles.footer}>
+          SPOTYTUBE · PRIVATE MEDIA STREAMING BY A_P
+        </Text>
+      </ScrollView>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
+  safeArea: {
+    flex: 1,
+    backgroundColor: colors.background.primary,
+  },
   container: {
     flex: 1,
     backgroundColor: colors.background.primary,
   },
-
   content: {
-    paddingHorizontal: 22,
-    paddingTop: 35,
-    paddingBottom: 35,
+    paddingHorizontal: spacing.xl,
+    paddingTop: spacing.xl,
+    paddingBottom: spacing.xxxl,
+    gap: spacing.xl,
   },
-
-  header: {
-    marginBottom: 25,
+  brandHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
   },
-
-  eyebrow: {
-    color: colors.brand.primary,
-    fontSize: 11,
-    fontWeight: '700',
-    letterSpacing: 1.5,
-    marginBottom: 10,
+  lanBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    backgroundColor: colors.background.secondary,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: colors.background.border,
   },
-
-  title: {
-    color: colors.text.primary,
-    fontSize: 30,
-    fontWeight: '700',
-    marginBottom: 8,
-  },
-
-  description: {
+  lanBadgeText: {
     color: colors.text.secondary,
+    fontFamily: fontFamilies.semibold,
+    fontSize: 9,
+    letterSpacing: 1,
+  },
+  hero: {
+    gap: spacing.sm,
+  },
+  eyebrow: {
+    color: colors.brand.accent,
+    fontFamily: fontFamilies.semibold,
+    fontSize: 10,
+    letterSpacing: 1.6,
+  },
+  heroTitle: {
+    color: colors.text.primary,
+    fontFamily: fontFamilies.bold,
+    fontSize: 30,
+    lineHeight: 38,
+    letterSpacing: -0.8,
+  },
+  heroDescription: {
+    color: colors.text.secondary,
+    fontFamily: fontFamilies.regular,
     fontSize: 14,
     lineHeight: 22,
+    maxWidth: 330,
   },
-
   serverBanner: {
     flexDirection: 'row',
     alignItems: 'center',
-    padding: 14,
-    borderRadius: 15,
-    borderWidth: 1,
-    borderColor: colors.brand.primary,
+    gap: spacing.md,
+    padding: spacing.md,
     backgroundColor: colors.background.secondary,
-    marginBottom: 25,
-    gap: 12,
+    borderRadius: radius.large,
+    borderWidth: 1,
+    borderColor: colors.background.border,
   },
-
   serverIcon: {
-    width: 43,
-    height: 43,
-    borderRadius: 12,
+    width: 46,
+    height: 46,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: colors.background.primary,
+    backgroundColor: colors.background.elevated,
+    borderRadius: radius.medium,
   },
-
   serverInfo: {
     flex: 1,
+    minWidth: 0,
+    gap: spacing.xxs,
   },
-
   serverLabel: {
     color: colors.text.muted,
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 1,
-    marginBottom: 4,
+    fontFamily: fontFamilies.semibold,
+    fontSize: 9,
+    letterSpacing: 1.2,
   },
-
   serverName: {
     color: colors.text.primary,
+    fontFamily: fontFamilies.semibold,
     fontSize: 14,
-    fontWeight: '700',
   },
-
   serverAddress: {
     color: colors.text.secondary,
+    fontFamily: fontFamilies.regular,
     fontSize: 11,
-    marginTop: 4,
   },
-
   refreshButton: {
-    padding: 10,
-  },
-
-  catalogueSummary: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
+    width: 44,
+    height: 44,
     alignItems: 'center',
-    marginBottom: 20,
+    justifyContent: 'center',
+    backgroundColor: colors.background.elevated,
+    borderRadius: radius.medium,
   },
-
-  catalogueTitle: {
+  disabledButton: {
+    opacity: 0.5,
+  },
+  buttonPressed: {
+    opacity: 0.7,
+  },
+  filters: {
+    gap: spacing.md,
+  },
+  searchField: {
+    minHeight: 48,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    paddingHorizontal: spacing.md,
+    backgroundColor: colors.background.secondary,
+    borderRadius: radius.medium,
+    borderWidth: 1,
+    borderColor: colors.background.border,
+  },
+  searchInput: {
+    flex: 1,
+    minHeight: 46,
     color: colors.text.primary,
-    fontSize: 19,
-    fontWeight: '700',
+    fontFamily: fontFamilies.regular,
+    fontSize: 14,
   },
-
-  catalogueCount: {
-    color: colors.text.muted,
+  categoryRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+  },
+  categoryChip: {
+    minHeight: 36,
+    justifyContent: 'center',
+    paddingHorizontal: spacing.md,
+    backgroundColor: colors.background.secondary,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: colors.background.border,
+  },
+  categoryChipActive: {
+    backgroundColor: 'rgba(225, 6, 0, 0.14)',
+    borderColor: colors.brand.primary,
+  },
+  categoryChipText: {
+    color: colors.text.secondary,
+    fontFamily: fontFamilies.medium,
     fontSize: 12,
   },
-
-  mediaSection: {
-    marginBottom: 23,
+  categoryChipTextActive: {
+    color: colors.text.primary,
+    fontFamily: fontFamilies.semibold,
   },
-
+  libraryHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+  },
+  libraryHeading: {
+    flex: 1,
+    gap: spacing.xxs,
+  },
+  libraryTitle: {
+    color: colors.text.primary,
+    fontFamily: fontFamilies.bold,
+    fontSize: 19,
+    letterSpacing: -0.4,
+  },
+  libraryDescription: {
+    color: colors.text.secondary,
+    fontFamily: fontFamilies.regular,
+    fontSize: 12,
+  },
+  mediaCountBadge: {
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    backgroundColor: colors.background.elevated,
+    borderRadius: radius.pill,
+  },
+  mediaCount: {
+    color: colors.text.secondary,
+    fontFamily: fontFamilies.medium,
+    fontSize: 11,
+  },
+  statsRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+  },
+  statCard: {
+    flex: 1,
+    minWidth: 0,
+    padding: spacing.md,
+    backgroundColor: colors.background.secondary,
+    borderRadius: radius.large,
+    borderWidth: 1,
+    borderColor: colors.background.border,
+    gap: spacing.xs,
+  },
+  statIcon: {
+    width: 32,
+    height: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.background.elevated,
+    borderRadius: radius.small,
+  },
+  statValue: {
+    color: colors.text.primary,
+    fontFamily: fontFamilies.bold,
+    fontSize: 23,
+    lineHeight: 28,
+  },
+  statLabel: {
+    color: colors.text.muted,
+    fontFamily: fontFamilies.semibold,
+    fontSize: 9,
+    letterSpacing: 1,
+  },
+  mediaSection: {
+    gap: spacing.md,
+  },
   sectionHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 13,
   },
-
   sectionTitleContainer: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 9,
+    gap: spacing.sm,
   },
-
   sectionTitle: {
     color: colors.text.primary,
+    fontFamily: fontFamilies.semibold,
     fontSize: 16,
-    fontWeight: '700',
   },
-
   sectionCount: {
-    color: colors.text.muted,
+    color: colors.text.secondary,
+    fontFamily: fontFamilies.medium,
     fontSize: 12,
   },
-
   stateContainer: {
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 50,
-    gap: 14,
+    paddingVertical: spacing.huge,
+    gap: spacing.md,
   },
-
   stateCard: {
     alignItems: 'center',
     justifyContent: 'center',
-    padding: 27,
-    borderRadius: 16,
+    padding: spacing.xl,
     backgroundColor: colors.background.secondary,
     borderWidth: 1,
     borderColor: colors.background.border,
-    gap: 13,
-    marginTop: 10,
+    borderRadius: radius.large,
+    gap: spacing.md,
   },
-
+  stateIcon: {
+    width: 58,
+    height: 58,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.background.elevated,
+    borderRadius: radius.large,
+  },
   stateTitle: {
     color: colors.text.primary,
+    fontFamily: fontFamilies.semibold,
     fontSize: 16,
-    fontWeight: '700',
     textAlign: 'center',
   },
-
   stateText: {
     color: colors.text.secondary,
+    fontFamily: fontFamilies.regular,
     fontSize: 13,
     lineHeight: 21,
     textAlign: 'center',
   },
-
   primaryButton: {
-    paddingHorizontal: 23,
-    paddingVertical: 13,
-    borderRadius: 11,
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: spacing.xl,
+    paddingVertical: spacing.md,
+    marginTop: spacing.xs,
     backgroundColor: colors.brand.primary,
-    marginTop: 8,
+    borderRadius: radius.medium,
   },
-
+  primaryButtonPressed: {
+    opacity: 0.8,
+    transform: [{ scale: 0.98 }],
+  },
   primaryButtonText: {
-    color: '#FFFFFF',
+    color: colors.text.primary,
+    fontFamily: fontFamilies.semibold,
     fontSize: 13,
-    fontWeight: '700',
   },
-
   emptyCatalog: {
     alignItems: 'center',
-    padding: 25,
-    gap: 12,
+    padding: spacing.xl,
     backgroundColor: colors.background.secondary,
-    borderRadius: 15,
+    borderWidth: 1,
+    borderColor: colors.background.border,
+    borderRadius: radius.large,
+    gap: spacing.md,
   },
-
   footer: {
     color: colors.text.muted,
-    fontSize: 11,
+    fontFamily: fontFamilies.medium,
+    fontSize: 9,
+    letterSpacing: 1.1,
     textAlign: 'center',
-    marginTop: 15,
+    marginTop: spacing.sm,
   },
 });

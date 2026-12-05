@@ -38,6 +38,10 @@ import { setUser } from '@/features/auth/slices/authSlice';
 import { useAppDispatch } from '@/store/hooks';
 
 export default function RegisterScreen() {
+  // react-hook-form 7.x n'est pas encore compatible avec le React Compiler.
+  // On exclut ce composant de la compilation automatique (cf. FAQ RHF).
+  'use no memo';
+
   const router = useRouter();
   const dispatch = useAppDispatch();
   const [registerUser] = useRegisterMutation();
@@ -57,7 +61,9 @@ export default function RegisterScreen() {
     mode: 'onTouched',
   });
 
-  const onSubmit = handleSubmit(async (values) => {
+  const submitRegistration = async (
+    values: RegisterFormValues,
+  ): Promise<void> => {
     try {
       const response = await registerUser({
         username: values.username,
@@ -81,21 +87,42 @@ export default function RegisterScreen() {
         ),
       );
     }
-  });
+  };
+
+  const onSubmit = handleSubmit(
+    submitRegistration,
+    (errors) => {
+      const firstError = Object.values(errors).find(
+        (fieldError) => fieldError?.message,
+      );
+
+      Alert.alert(
+        'Formulaire incomplet',
+        firstError?.message ??
+          'Vérifiez les informations saisies puis réessayez.',
+      );
+    },
+  );
+
+  const handlePress = (): void => {
+    void onSubmit();
+  };
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
       <KeyboardAvoidingView
         style={styles.container}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
         <ScrollView
           contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
+          keyboardDismissMode={
+            Platform.OS === 'ios' ? 'interactive' : 'on-drag'
+          }
         >
           <View style={styles.content}>
-            {/* Brand identity */}
             <View style={styles.header}>
               <AppLogo variant="wordmark" width={190} />
 
@@ -118,7 +145,6 @@ export default function RegisterScreen() {
               </View>
             </View>
 
-            {/* Registration form */}
             <View style={styles.formCard}>
               <View style={styles.formHeader}>
                 <Text style={styles.formTitle}>
@@ -130,7 +156,6 @@ export default function RegisterScreen() {
                 </Text>
               </View>
 
-              {/* Identity */}
               <View style={styles.formSection}>
                 <Text style={styles.sectionLabel}>
                   IDENTITÉ
@@ -242,7 +267,7 @@ export default function RegisterScreen() {
               <View style={styles.submitContainer}>
                 <AuthButton
                   title="Créer mon compte"
-                  onPress={onSubmit}
+                  onPress={handlePress}
                   loading={isSubmitting}
                   disabled={isSubmitting}
                 />

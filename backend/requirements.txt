@@ -11,6 +11,9 @@ pydantic-settings
 python-dotenv
 email-validator
 
+# HTTP client used to discover media servers
+httpx>=0.28,<0.29
+
 # Security
 argon2-cffi
 PyJWT[crypto]

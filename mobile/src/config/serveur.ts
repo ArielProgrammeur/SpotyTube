@@ -1,5 +1,5 @@
+/**
+ * Default catalogue port suggested when registering a new LAN server.
+ * The backend remains the source of truth for the port actually used.
+ */
 export const PORT_CATALOGUE = 8080;
-
-export const CATALOGUE_PATH = '/catalog.json';
-
-export const SERVER_REQUEST_TIMEOUT_MS = 5000;

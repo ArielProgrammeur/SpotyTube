@@ -7,6 +7,27 @@
 logLevel: info
 
 # ==========================================
+# API DE CONTROLE
+# Supervision des chemins et arret reel des
+# lecteurs. Ecoute uniquement en local pour
+# que l'API reste inaccessible depuis le LAN.
+# ==========================================
+
+api: true
+apiAddress: 127.0.0.1:9997
+
+# ==========================================
+# PROTOCOLES NON UTILISES
+# L'application utilise HTTP, HLS, RTSP et
+# WebRTC. Les desactiver evite des ports et
+# des certificats inutiles.
+# ==========================================
+
+rtmp: false
+srt: false
+moq: false
+
+# ==========================================
 # WEBRTC
 # ==========================================
 
@@ -37,6 +58,10 @@ hlsAllowOrigins:
 hlsVariant: mpegts
 hlsSegmentDuration: 2s
 hlsSegmentCount: 7
+
+# Le muxeur HLS reste sinon 60 s apres le dernier lecteur, ce qui retarde
+# l'arret de ffmpeg. 15 s suffisent : la session est deja marquee stopped.
+hlsMuxerCloseAfter: 15s
 
 # ==========================================
 # PUBLICATION DES MEDIAS

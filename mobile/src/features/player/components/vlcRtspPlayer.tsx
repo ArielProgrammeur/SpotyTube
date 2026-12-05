@@ -1,4 +1,3 @@
-
 import { useCallback, useEffect, useMemo } from 'react';
 import {
   ActivityIndicator,
@@ -13,11 +12,9 @@ import {
   useVlcPlayer,
   useVlcPlayerStatus,
 } from 'rn-vlc-plyr';
+import type { VlcPlayer, VlcStatus } from 'rn-vlc-plyr';
 
-import type {
-  VlcPlayer,
-  VlcStatus,
-} from 'rn-vlc-plyr';
+import { colors, radius, spacing } from '@/theme';
 
 interface VlcRtspPlayerProps {
   readonly uri: string;
@@ -57,36 +54,24 @@ export default function VlcRtspPlayer({
   onError,
 }: VlcRtspPlayerProps) {
   const source = useMemo(
-    () => ({
-      uri,
-      title,
-      vlcOptions: RTSP_OPTIONS,
-    }),
+    () => ({ uri, title, vlcOptions: RTSP_OPTIONS }),
     [uri, title],
   );
-
   const player = useVlcPlayer(source, configureVlcPlayer);
-
   const status = useVlcPlayerStatus(player);
 
   const isBuffering =
     status === 'idle' ||
     status === 'opening' ||
     status === 'buffering';
-
   const isPlaying = status === 'playing';
   const hasError = status === 'error';
 
   useEffect(() => {
-    if (status !== 'error') {
-      return;
-    }
-
-    const message =
-      player.error?.message ??
-      'Impossible de lire le flux RTSP.';
-
-    onError(message);
+    if (status !== 'error') return;
+    onError(
+      player.error?.message ?? 'Impossible de lire le flux RTSP.',
+    );
   }, [status, player, onError]);
 
   const handlePlayback = useCallback(() => {
@@ -94,12 +79,10 @@ export default function VlcRtspPlayer({
       player.pause();
       return;
     }
-
     player.play();
   }, [player, status]);
 
   let playbackLabel = 'Lecture';
-
   if (hasError) {
     playbackLabel = 'Réessayer';
   } else if (isPlaying) {
@@ -119,23 +102,14 @@ export default function VlcRtspPlayer({
 
         {isBuffering && (
           <View style={styles.loadingOverlay}>
-            <ActivityIndicator
-              size="large"
-              color="#FFFFFF"
-            />
-
-            <Text style={styles.loadingText}>
-              {STATUS_LABELS[status]}
-            </Text>
+            <ActivityIndicator size="large" color={colors.brand.accent} />
+            <Text style={styles.loadingText}>{STATUS_LABELS[status]}</Text>
           </View>
         )}
 
         {hasError && (
           <View style={styles.errorOverlay}>
-            <Text style={styles.errorTitle}>
-              Flux RTSP indisponible
-            </Text>
-
+            <Text style={styles.errorTitle}>Flux RTSP indisponible</Text>
             <Text style={styles.errorMessage}>
               {player.error?.message ??
                 'Vérifie la connexion au serveur multimédia.'}
@@ -153,27 +127,23 @@ export default function VlcRtspPlayer({
               : styles.statusIndicatorInactive,
           ]}
         />
-
-        <Text style={styles.statusText}>
-          {STATUS_LABELS[status]}
-        </Text>
+        <Text style={styles.statusText}>{STATUS_LABELS[status]}</Text>
       </View>
 
       <View style={styles.controls}>
         <Pressable
           onPress={handlePlayback}
           disabled={isBuffering && !hasError}
-          style={[
+          style={({ pressed }) => [
             styles.controlButton,
-            styles.primaryButton,
-            isBuffering && !hasError && styles.disabledButton,
+            (isBuffering && !hasError) && styles.disabledButton,
+            pressed && !(isBuffering && !hasError) && styles.pressed,
           ]}
           accessibilityRole="button"
           accessibilityLabel={playbackLabel}
+          accessibilityState={{ disabled: isBuffering && !hasError }}
         >
-          <Text style={styles.primaryButtonText}>
-            {playbackLabel}
-          </Text>
+          <Text style={styles.controlButtonText}>{playbackLabel}</Text>
         </Pressable>
       </View>
     </View>
@@ -183,90 +153,93 @@ export default function VlcRtspPlayer({
 const styles = StyleSheet.create({
   container: {
     width: '100%',
-    gap: 12,
+    gap: spacing.md,
   },
   videoContainer: {
     width: '100%',
     overflow: 'hidden',
-    borderRadius: 12,
-    backgroundColor: '#000000',
+    borderRadius: radius.large,
+    borderWidth: 1,
+    borderColor: colors.background.border,
+    backgroundColor: colors.background.primary,
   },
   video: {
-    width: '100%',
-    height: '100%',
+    ...StyleSheet.absoluteFill,
   },
   loadingOverlay: {
     ...StyleSheet.absoluteFill,
     justifyContent: 'center',
     alignItems: 'center',
-    gap: 12,
-    backgroundColor: 'rgba(0, 0, 0, 0.65)',
+    gap: spacing.md,
+    backgroundColor: 'rgba(0, 0, 0, 0.70)',
   },
   loadingText: {
-    color: '#FFFFFF',
-    fontSize: 14,
+    color: colors.text.primary,
+    fontSize: 13,
     textAlign: 'center',
   },
   errorOverlay: {
     ...StyleSheet.absoluteFill,
     justifyContent: 'center',
     alignItems: 'center',
-    padding: 20,
-    gap: 10,
-    backgroundColor: 'rgba(0, 0, 0, 0.85)',
+    padding: spacing.lg,
+    gap: spacing.sm,
+    backgroundColor: 'rgba(0, 0, 0, 0.88)',
   },
   errorTitle: {
-    color: '#F87171',
-    fontSize: 17,
+    color: colors.status.error,
+    fontSize: 16,
     fontWeight: '700',
     textAlign: 'center',
   },
   errorMessage: {
-    color: '#FCA5A5',
-    fontSize: 13,
+    color: colors.text.secondary,
+    fontSize: 12,
+    lineHeight: 18,
     textAlign: 'center',
   },
   statusContainer: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: spacing.sm,
   },
   statusIndicator: {
     width: 8,
     height: 8,
-    borderRadius: 4,
+    borderRadius: radius.pill,
   },
   statusIndicatorActive: {
     backgroundColor: '#22C55E',
   },
   statusIndicatorInactive: {
-    backgroundColor: '#94A3B8',
+    backgroundColor: colors.text.muted,
   },
   statusText: {
-    color: '#94A3B8',
-    fontSize: 12,
+    color: colors.text.secondary,
+    fontSize: 11,
   },
   controls: {
     flexDirection: 'row',
-    alignItems: 'center',
     justifyContent: 'center',
-    gap: 10,
   },
   controlButton: {
-    paddingVertical: 11,
-    paddingHorizontal: 17,
-    borderRadius: 9,
-    backgroundColor: '#334155',
+    minHeight: 42,
+    justifyContent: 'center',
+    paddingHorizontal: spacing.xl,
+    borderRadius: radius.medium,
+    backgroundColor: colors.background.elevated,
+    borderWidth: 1,
+    borderColor: colors.background.border,
   },
-  primaryButton: {
-    backgroundColor: '#2563EB',
-  },
-  primaryButtonText: {
-    color: '#FFFFFF',
-    fontSize: 14,
+  controlButtonText: {
+    color: colors.text.primary,
+    fontSize: 13,
     fontWeight: '700',
   },
   disabledButton: {
-    opacity: 0.5,
+    opacity: 0.45,
+  },
+  pressed: {
+    opacity: 0.72,
   },
 });

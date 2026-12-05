@@ -29,6 +29,10 @@ import { spacing } from '@/theme/spacing';
 import { radius } from '@/theme/radius';
 
 export default function ForgotPasswordScreen() {
+  // react-hook-form 7.x n'est pas encore compatible avec le React Compiler.
+  // On exclut ce composant de la compilation automatique (cf. FAQ RHF).
+  'use no memo';
+
   const {
     control,
     handleSubmit,
@@ -52,12 +56,15 @@ export default function ForgotPasswordScreen() {
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
       <KeyboardAvoidingView
         style={styles.container}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
         <ScrollView
           contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
+          keyboardDismissMode={
+            Platform.OS === 'ios' ? 'interactive' : 'on-drag'
+          }
         >
           <View style={styles.content}>
             <View style={styles.header}>

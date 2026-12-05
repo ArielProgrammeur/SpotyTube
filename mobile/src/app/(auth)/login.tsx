@@ -42,6 +42,10 @@ import { colors } from '@/theme/colors';
 import { fontFamilies } from '@/theme/typography';
 
 export default function LoginScreen() {
+  // react-hook-form 7.x n'est pas encore compatible avec le React Compiler.
+  // On exclut ce composant de la compilation automatique (cf. FAQ RHF).
+  'use no memo';
+
   const router = useRouter();
   const dispatch = useAppDispatch();
 
@@ -62,7 +66,7 @@ export default function LoginScreen() {
 
 
 
-const onSubmit = handleSubmit(async (values) => {
+const submitLogin = async (values: LoginFormValues): Promise<void> => {
   const totalTimer = '[AUTH TIMING] Durée totale';
   let activeTimer = '[AUTH TIMING] API';
 
@@ -110,7 +114,26 @@ const onSubmit = handleSubmit(async (values) => {
   } finally {
     console.timeEnd(totalTimer);
   }
-});
+};
+
+const onSubmit = handleSubmit(
+  submitLogin,
+  (errors) => {
+    const firstError = Object.values(errors).find(
+      (fieldError) => fieldError?.message,
+    );
+
+    Alert.alert(
+      'Formulaire incomplet',
+      firstError?.message ??
+        'Vérifiez les informations saisies puis réessayez.',
+    );
+  },
+);
+
+const handlePress = (): void => {
+  void onSubmit();
+};
 
 
 
@@ -132,7 +155,6 @@ const onSubmit = handleSubmit(async (values) => {
           showsVerticalScrollIndicator={false}
         >
           <View style={styles.content}>
-            {/* Branding */}
             <View style={styles.brandSection}>
               <AppLogo
                 variant="wordmark"
@@ -161,7 +183,6 @@ const onSubmit = handleSubmit(async (values) => {
               </View>
             </View>
 
-            {/* Login form */}
             <View style={styles.formCard}>
               <View style={styles.formHeader}>
                 <Text style={styles.formTitle}>
@@ -238,14 +259,13 @@ const onSubmit = handleSubmit(async (values) => {
                 <AuthButton
                   title="Se connecter"
                   loadingTitle="Connexion en cours..."
-                  onPress={onSubmit}
+                  onPress={handlePress}
                   loading={isSubmitting}
                   disabled={isSubmitting}
                 />
               </View>
             </View>
 
-            {/* Registration link */}
             <View style={styles.footer}>
               <Text style={styles.footerText}>
                 Vous n&apos;avez pas encore de compte ?

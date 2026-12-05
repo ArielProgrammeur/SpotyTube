@@ -1,4 +1,3 @@
-
 import { useState } from 'react';
 import {
   ActivityIndicator,
@@ -8,6 +7,8 @@ import {
   View,
 } from 'react-native';
 import { WebView } from 'react-native-webview';
+
+import { colors, radius, spacing } from '@/theme';
 
 interface WebRtcPlayerProps {
   readonly uri: string;
@@ -47,7 +48,6 @@ export default function WebRtcPlayer({
     };
   }) => {
     const { statusCode, description } = event.nativeEvent;
-
     setLoading(false);
     setError(
       description ||
@@ -56,12 +56,7 @@ export default function WebRtcPlayer({
   };
 
   return (
-    <View
-      style={[
-        styles.container,
-        { aspectRatio },
-      ]}
-    >
+    <View style={[styles.container, { aspectRatio }]}>
       <WebView
         key={reloadKey}
         source={{ uri: readerUrl }}
@@ -78,48 +73,36 @@ export default function WebRtcPlayer({
           setLoading(true);
           setError(null);
         }}
-        onLoadEnd={() => {
-          setLoading(false);
-        }}
+        onLoadEnd={() => setLoading(false)}
         onError={handleError}
         onHttpError={handleHttpError}
         onRenderProcessGone={() => {
-          setError(
-            'Le processus du lecteur WebRTC a été interrompu.',
-          );
+          setError('Le processus du lecteur WebRTC a été interrompu.');
           setLoading(false);
         }}
       />
 
       {loading && (
         <View style={styles.loadingOverlay}>
-          <ActivityIndicator
-            size="large"
-            color="#FFFFFF"
-          />
-          <Text style={styles.loadingText}>
-            Connexion au flux WebRTC...
-          </Text>
+          <ActivityIndicator size="large" color={colors.brand.accent} />
+          <Text style={styles.loadingText}>Connexion au flux WebRTC...</Text>
         </View>
       )}
 
       {Boolean(error) && (
         <View style={styles.errorOverlay}>
-          <Text style={styles.errorTitle}>
-            Lecture WebRTC impossible
-          </Text>
-
-          <Text style={styles.errorMessage}>
-            {error}
-          </Text>
-
+          <Text style={styles.errorTitle}>Lecture WebRTC impossible</Text>
+          <Text style={styles.errorMessage}>{error}</Text>
           <Pressable
             onPress={handleReload}
-            style={styles.reloadButton}
+            style={({ pressed }) => [
+              styles.reloadButton,
+              pressed && styles.pressed,
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel="Réessayer la connexion WebRTC"
           >
-            <Text style={styles.reloadButtonText}>
-              Réessayer
-            </Text>
+            <Text style={styles.reloadButtonText}>Réessayer</Text>
           </Pressable>
         </View>
       )}
@@ -130,57 +113,65 @@ export default function WebRtcPlayer({
 const styles = StyleSheet.create({
   container: {
     width: '100%',
-    minHeight: 220,
     overflow: 'hidden',
-    borderRadius: 12,
-    backgroundColor: '#000000',
+    borderRadius: radius.large,
+    borderWidth: 1,
+    borderColor: colors.background.border,
+    backgroundColor: colors.background.primary,
   },
   webviewContainer: {
     flex: 1,
-    backgroundColor: '#000000',
+    backgroundColor: colors.background.primary,
   },
   webview: {
     flex: 1,
-    backgroundColor: '#000000',
+    backgroundColor: colors.background.primary,
   },
   loadingOverlay: {
     ...StyleSheet.absoluteFill,
     justifyContent: 'center',
     alignItems: 'center',
-    gap: 12,
-    backgroundColor: '#101827',
+    gap: spacing.md,
+    backgroundColor: 'rgba(0, 0, 0, 0.76)',
   },
   loadingText: {
-    color: '#FFFFFF',
+    color: colors.text.primary,
     fontSize: 13,
+    textAlign: 'center',
   },
   errorOverlay: {
     ...StyleSheet.absoluteFill,
     justifyContent: 'center',
     alignItems: 'center',
-    gap: 14,
-    padding: 20,
-    backgroundColor: '#101827',
+    gap: spacing.md,
+    padding: spacing.lg,
+    backgroundColor: 'rgba(0, 0, 0, 0.90)',
   },
   errorTitle: {
-    color: '#F87171',
-    fontSize: 17,
+    color: colors.status.error,
+    fontSize: 16,
     fontWeight: '700',
     textAlign: 'center',
   },
   errorMessage: {
-    color: '#CBD5E1',
-    fontSize: 13,
+    color: colors.text.secondary,
+    fontSize: 12,
+    lineHeight: 18,
     textAlign: 'center',
   },
   reloadButton: {
-    paddingVertical: 11,
-    paddingHorizontal: 20,
-    borderRadius: 8,
-    backgroundColor: '#2563EB',
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: spacing.lg,
+    borderRadius: radius.medium,
+    backgroundColor: colors.brand.primary,
   },
   reloadButtonText: {
-    color: '#FFFFFF',
-    fontWeight: '600',
+    color: colors.text.primary,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  pressed: {
+    opacity: 0.72,
   },
 });

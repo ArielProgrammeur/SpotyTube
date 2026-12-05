@@ -1,5 +1,10 @@
-
-import { useCallback, useEffect, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
+import type { GestureResponderEvent } from 'react-native';
 import {
   ActivityIndicator,
   Pressable,
@@ -9,69 +14,65 @@ import {
   View,
 } from 'react-native';
 
-import {
-  useRouter,
-  useLocalSearchParams,
-} from 'expo-router';
-
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useEvent } from 'expo';
+import { useVideoPlayer, VideoView } from 'expo-video';
+import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
 
 import {
-  useVideoPlayer,
-  VideoView,
-} from 'expo-video';
+  AlertCircle,
+  ArrowLeft,
+  Check,
+  Music2,
+  Pause,
+  Play,
+  Radio,
+  Server,
+  SkipBack,
+  SkipForward,
+  Video,
+} from 'lucide-react-native';
+
+import AppLogo from '@/components/branding/AppLogo';
+import { getApiErrorMessage } from '@/core/api/apiErrors';
+
+import { useGetMediaQuery, useListMediaQuery } from '@/features/media/services/mediaApi';
+import type { MediaItem } from '@/features/media/types/media.types';
 
 import {
-  useAudioPlayer,
-  useAudioPlayerStatus,
-} from 'expo-audio';
-
-import { loadCatalogue, urlMedia } from '@/services/api';
-import { serverStorage } from '@/features/servers/services/serverStorage';
+  useCreateStreamMutation,
+  useStopStreamMutation,
+} from '@/features/streams/services/streamApi';
+import type {
+  SelectedStreamMode,
+  StreamMode,
+  StreamSession,
+} from '@/features/streams/types/stream.types';
 
 import WebRtcPlayer from '@/features/player/components/webRtcPlayer';
 import VlcRtspPlayer from '@/features/player/components/vlcRtspPlayer';
 
-import type { MediaServer } from '@/features/servers/types/server.types';
-import type {
-  Catalogue,
-  Media,
-  Protocole,
-} from '@/types/catalogue';
-
 import { formateDuration } from '@/utils/format';
+import { colors, radius, spacing } from '@/theme';
 
-// ==================================================
-// TYPES
-// ==================================================
-
-type VideoProtocol = Extract<
-  Protocole,
-  'http' | 'hls' | 'hls_vod' | 'rtsp' | 'webrtc'
->;
+type VideoProtocol = SelectedStreamMode;
 
 type VideoPlayerInstance = ReturnType<typeof useVideoPlayer>;
 type AudioPlayerInstance = ReturnType<typeof useAudioPlayer>;
 type AudioStatus = ReturnType<typeof useAudioPlayerStatus>;
 
-interface PlaybackContext {
-  readonly server: MediaServer;
-  readonly catalogue: Catalogue;
-  readonly media: Media;
-  readonly serverName: string;
-}
-
 interface ProtocolSelectorProps {
-  readonly media: Media;
-  readonly catalogue: Catalogue;
+  readonly media: MediaItem;
   readonly selectedProtocol: VideoProtocol;
   readonly disabled: boolean;
   readonly onSelect: (protocol: VideoProtocol) => void;
 }
 
 interface VideoContentProps {
-  readonly context: PlaybackContext;
+  readonly media: MediaItem;
   readonly protocol: VideoProtocol;
+  readonly streamUrl: string;
   readonly player: VideoPlayerInstance;
   readonly loading: boolean;
   readonly onRtspError: (message: string) => void;
@@ -79,9 +80,14 @@ interface VideoContentProps {
 
 interface AudioContentProps {
   readonly status: AudioStatus;
+  readonly title: string;
+  readonly trackPosition: string;
+  readonly canPlayPrevious: boolean;
+  readonly canPlayNext: boolean;
   readonly onPlayback: () => void;
-  readonly onSeekBackward: () => void;
-  readonly onSeekForward: () => void;
+  readonly onPrevious: () => void;
+  readonly onNext: () => void;
+  readonly onSeek: (position: number) => void;
 }
 
 interface PlayerErrorProps {
@@ -89,9 +95,10 @@ interface PlayerErrorProps {
   readonly onFallback?: () => void;
 }
 
-// ==================================================
-// CONSTANTES
-// ==================================================
+interface PlayerHeaderProps {
+  readonly statusLabel: string;
+  readonly onBack: () => void;
+}
 
 const VIDEO_PROTOCOLS: {
   readonly value: VideoProtocol;
@@ -99,78 +106,25 @@ const VIDEO_PROTOCOLS: {
 }[] = [
   { value: 'http', label: 'HTTP' },
   { value: 'hls_vod', label: 'HLS VOD' },
-  { value: 'hls', label: 'HLS Live' },
+  { value: 'hls', label: 'HLS LIVE' },
   { value: 'rtsp', label: 'RTSP' },
   { value: 'webrtc', label: 'WebRTC' },
 ];
 
-// ==================================================
-// SERVICES ET UTILITAIRES
-// ==================================================
+// Un même cadre 16:9 est utilisé pour tous les protocoles afin d'éviter
+// les variations de hauteur liées aux métadonnées parfois absentes ou erronées.
+const VIDEO_ASPECT_RATIO = 16 / 9;
 
-async function loadPlaybackContext(
-  mediaId: string | undefined,
-): Promise<PlaybackContext> {
-  if (!mediaId) {
-    throw new Error('Identifiant du média manquant.');
-  }
-
-  const servers = await serverStorage.getAll();
-  const activeServerId = await serverStorage.getActiveId();
-
-  const server = servers.find(
-    (item) => item.id === activeServerId,
-  );
-
-  if (!server) {
-    throw new Error('Aucun serveur actif.');
-  }
-
-  const catalogue = await loadCatalogue(server);
-
-  const media = catalogue.items.find(
-    (item) => item.id === mediaId,
-  );
-
-  if (!media) {
-    throw new Error('Média introuvable dans le catalogue.');
-  }
-
-  return {
-    server,
-    catalogue,
-    media,
-    serverName: server.name,
-  };
-}
-
-function getInitialProtocol(media: Media): VideoProtocol {
-  if (media.paths.hls_vod) {
-    return 'hls_vod';
-  }
-
-  if (media.paths.hls) {
-    return 'hls';
-  }
-
-  if (media.paths.http) {
-    return 'http';
-  }
-
-  if (media.paths.rtsp) {
-    return 'rtsp';
-  }
-
-  if (media.paths.webrtc) {
-    return 'webrtc';
-  }
-
+function getInitialProtocol(paths: Record<string, string>): VideoProtocol {
+  if (paths.hls_vod) return 'hls_vod';
+  if (paths.hls) return 'hls';
+  if (paths.http) return 'http';
+  if (paths.rtsp) return 'rtsp';
+  if (paths.webrtc) return 'webrtc';
   return 'http';
 }
 
-function getProtocolDescription(
-  protocol: VideoProtocol,
-): string {
+function getProtocolDescription(protocol: VideoProtocol): string {
   const descriptions: Record<VideoProtocol, string> = {
     http: 'Lecture directe du fichier vidéo.',
     hls_vod: 'Streaming HLS à la demande avec durée fixe.',
@@ -182,78 +136,66 @@ function getProtocolDescription(
   return descriptions[protocol];
 }
 
-function getErrorMessage(
-  cause: unknown,
-  fallback: string,
-): string {
-  if (cause instanceof Error) {
+function resolveErrorMessage(cause: unknown, fallback: string): string {
+  const apiMessage = getApiErrorMessage(cause, '');
+
+  if (apiMessage) {
+    return apiMessage;
+  }
+
+  if (cause instanceof Error && cause.message) {
     return cause.message;
   }
 
   return fallback;
 }
 
-async function startVideoPlayback(
-  context: PlaybackContext,
+function getPlaybackStatusLabel(
+  media: MediaItem,
   protocol: VideoProtocol,
-  player: VideoPlayerInstance,
-  isActive: () => boolean,
-): Promise<void> {
+): string {
+  if (media.type === 'audio') return 'AUDIO';
 
-  if (protocol === 'rtsp' || protocol === 'webrtc') {
-    return;
-  }
-
-  const uri = urlMedia(
-    context.server,
-    context.catalogue,
-    protocol,
-    context.media,
-  );
-
-  if (!uri) {
-    throw new Error(
-      `Le protocole ${protocol} est indisponible.`,
-    );
-  }
-
-  const contentType =
-    protocol === 'http'
-      ? 'progressive' as const
-      : 'hls' as const;
-
-  await player.replaceAsync({
-    uri,
-    contentType,
-  });
-
-  if (isActive()) {
-    player.play();
+  switch (protocol) {
+    case 'hls':
+      return 'EN DIRECT';
+    case 'webrtc':
+      return 'WEBRTC';
+    case 'rtsp':
+      return 'RTSP NATIF';
+    default:
+      return 'LECTURE';
   }
 }
 
+async function startVideoPlayback(
+  protocol: VideoProtocol,
+  streamUrl: string,
+  player: VideoPlayerInstance,
+  isActive: () => boolean,
+): Promise<void> {
+  if (protocol === 'rtsp' || protocol === 'webrtc') return;
+
+  const contentType =
+    protocol === 'http' ? ('progressive' as const) : ('hls' as const);
+
+  await player.replaceAsync({ uri: streamUrl, contentType });
+
+  if (isActive()) player.play();
+}
+
 function startAudioPlayback(
-  context: PlaybackContext,
+  streamUrl: string,
   player: AudioPlayerInstance,
 ): void {
-  const uri = urlMedia(
-    context.server,
-    context.catalogue,
-    'http',
-    context.media,
-  );
-
-  if (!uri) {
-    throw new Error('Adresse HTTP audio indisponible.');
-  }
-
-  player.replace(uri);
+  player.replace(streamUrl);
   player.play();
 }
 
 async function startPlayback(
-  context: PlaybackContext,
+  media: MediaItem,
   protocol: VideoProtocol,
+  streamUrl: string,
   videoPlayer: VideoPlayerInstance,
   audioPlayer: AudioPlayerInstance,
   isActive: () => boolean,
@@ -261,170 +203,167 @@ async function startPlayback(
   videoPlayer.pause();
   audioPlayer.pause();
 
-  if (context.media.type === 'video') {
-    await startVideoPlayback(
-      context,
-      protocol,
-      videoPlayer,
-      isActive,
-    );
-
+  if (media.type === 'video') {
+    await startVideoPlayback(protocol, streamUrl, videoPlayer, isActive);
     return;
   }
 
-  startAudioPlayback(context, audioPlayer);
+  startAudioPlayback(streamUrl, audioPlayer);
+}
+
+function PlayerHeader({ statusLabel, onBack }: PlayerHeaderProps) {
+  return (
+    <View style={styles.header}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Retour"
+        onPress={onBack}
+        android_ripple={{ color: 'rgba(255,255,255,0.08)' }}
+        style={({ pressed }) => [
+          styles.backButton,
+          pressed && styles.pressed,
+        ]}
+      >
+        <ArrowLeft size={20} color={colors.text.primary} />
+      </Pressable>
+
+      <AppLogo variant="wordmark" width={136} />
+
+      <View style={styles.statusBadge}>
+        <View style={styles.statusIndicator} />
+        <Text style={styles.statusBadgeText}>{statusLabel}</Text>
+      </View>
+    </View>
+  );
 }
 
 function ProtocolSelector({
   media,
-  catalogue,
   selectedProtocol,
   disabled,
   onSelect,
 }: ProtocolSelectorProps) {
   return (
     <View style={styles.protocolSection}>
-      <Text style={styles.sectionTitle}>
-        Protocole de lecture
-      </Text>
+      <View style={styles.sectionHeading}>
+        <View style={styles.sectionIcon}>
+          <Radio size={17} color={colors.brand.accent} />
+        </View>
+        <View style={styles.sectionHeadingText}>
+          <Text style={styles.sectionTitle}>Protocole de lecture</Text>
+          <Text style={styles.sectionSubtitle}>
+            Sélectionnez le mode de diffusion
+          </Text>
+        </View>
+      </View>
 
       <View style={styles.protocolControls}>
         {VIDEO_PROTOCOLS.map((protocol) => {
-          const available = Boolean(
-            media.paths[protocol.value] &&
-            catalogue.protocols[protocol.value],
-          );
+          const available = Boolean(media.paths[protocol.value]);
+          const selected = selectedProtocol === protocol.value;
+          let availabilityLabel = 'Indisponible';
 
-          const selected =
-            selectedProtocol === protocol.value;
+          if (available && selected) {
+            availabilityLabel = 'Sélectionné';
+          } else if (available) {
+            availabilityLabel = 'Disponible';
+          }
 
           return (
             <Pressable
               key={protocol.value}
+              accessibilityRole="button"
+              accessibilityState={{ selected, disabled: !available || disabled }}
               onPress={() => onSelect(protocol.value)}
               disabled={!available || disabled}
-              style={[
+              android_ripple={{ color: 'rgba(255,255,255,0.08)' }}
+              style={({ pressed }) => [
                 styles.protocolButton,
                 selected && styles.protocolButtonActive,
                 !available && styles.protocolButtonDisabled,
+                pressed && available && styles.pressed,
               ]}
             >
+              <View style={styles.protocolButtonTop}>
+                <Text
+                  style={[
+                    styles.protocolButtonText,
+                    selected && styles.protocolButtonTextActive,
+                    !available && styles.disabledText,
+                  ]}
+                >
+                  {protocol.label}
+                </Text>
+                {selected && (
+                  <Check size={14} color={colors.brand.accent} />
+                )}
+              </View>
               <Text
                 style={[
-                  styles.protocolButtonText,
-                  selected && styles.protocolButtonTextActive,
+                  styles.protocolAvailability,
+                  selected && styles.protocolAvailabilityActive,
                   !available && styles.disabledText,
                 ]}
               >
-                {protocol.label}
+                {availabilityLabel}
               </Text>
-
-              {!available && (
-                <Text style={styles.disabledText}>
-                  Indisponible
-                </Text>
-              )}
             </Pressable>
           );
         })}
       </View>
 
-      <Text style={styles.protocolDescription}>
-        {getProtocolDescription(selectedProtocol)}
-      </Text>
+      <View style={styles.protocolDescriptionContainer}>
+        <View style={styles.descriptionIndicator} />
+        <Text style={styles.protocolDescription}>
+          {getProtocolDescription(selectedProtocol)}
+        </Text>
+      </View>
     </View>
   );
 }
 
 function VideoContent({
-  context,
+  media,
   protocol,
+  streamUrl,
   player,
   loading,
   onRtspError,
 }: VideoContentProps) {
-  const { media } = context;
-
-  let aspectRatio = 16 / 9;
-
-  if (media.width && media.height) {
-    aspectRatio = media.width / media.height;
-  }
-
   if (protocol === 'rtsp') {
-    const uri = urlMedia(
-      context.server,
-      context.catalogue,
-      'rtsp',
-      media,
-    );
-
-    if (!uri) {
-      return (
-        <Text style={styles.errorText}>
-          Flux RTSP indisponible.
-        </Text>
-      );
-    }
-
     return (
       <VlcRtspPlayer
-        key={uri}
-        uri={uri}
+        key={streamUrl}
+        uri={streamUrl}
         title={media.title}
-        aspectRatio={aspectRatio}
+        aspectRatio={VIDEO_ASPECT_RATIO}
         onError={onRtspError}
       />
     );
   }
 
   if (protocol === 'webrtc') {
-    const uri = urlMedia(
-      context.server,
-      context.catalogue,
-      'webrtc',
-      media,
-    );
-
-    if (!uri) {
-      return (
-        <Text style={styles.errorText}>
-          Flux WebRTC indisponible.
-        </Text>
-      );
-    }
-
     return (
       <WebRtcPlayer
-        key={uri}
-        uri={uri}
-        aspectRatio={aspectRatio}
+        key={streamUrl}
+        uri={streamUrl}
+        aspectRatio={VIDEO_ASPECT_RATIO}
       />
     );
   }
 
   return (
-    <View style={styles.videoContainer}>
+    <View style={[styles.videoFrame, { aspectRatio: VIDEO_ASPECT_RATIO }]}>
       <VideoView
         player={player}
-        style={[
-          styles.video,
-          { aspectRatio },
-        ]}
+        style={StyleSheet.absoluteFill}
         nativeControls
         contentFit="contain"
       />
-
       {loading && (
         <View style={styles.loadingOverlay}>
-          <ActivityIndicator
-            size="large"
-            color="#FFFFFF"
-          />
-
-          <Text style={styles.loadingText}>
-            Préparation de la lecture...
-          </Text>
+          <ActivityIndicator size="large" color={colors.brand.accent} />
+          <Text style={styles.loadingText}>Préparation de la lecture...</Text>
         </View>
       )}
     </View>
@@ -433,118 +372,250 @@ function VideoContent({
 
 function AudioContent({
   status,
+  title,
+  trackPosition,
+  canPlayPrevious,
+  canPlayNext,
   onPlayback,
-  onSeekBackward,
-  onSeekForward,
+  onPrevious,
+  onNext,
+  onSeek,
 }: AudioContentProps) {
+  const [progressWidth, setProgressWidth] = useState(0);
+  const progress = status.duration > 0
+    ? Math.min(100, (status.currentTime / status.duration) * 100)
+    : 0;
+
   const playbackLabel = status.playing
-    ? 'Pause'
-    : 'Lecture';
+    ? 'Mettre en pause'
+    : 'Reprendre la lecture';
+
+  const handleProgressPress = (event: GestureResponderEvent) => {
+    if (!status.isLoaded || status.duration <= 0 || progressWidth <= 0) {
+      return;
+    }
+
+    const ratio = Math.max(
+      0,
+      Math.min(1, event.nativeEvent.locationX / progressWidth),
+    );
+    onSeek(ratio * status.duration);
+  };
 
   return (
     <View style={styles.audioContainer}>
-      <Text style={styles.audioSymbol}>♫</Text>
+      <View style={styles.audioArtwork}>
+        <View style={styles.audioArtworkInner}>
+          <Music2 size={54} color={colors.brand.accent} strokeWidth={1.5} />
+        </View>
+        <View style={styles.audioArtworkBadge}>
+          <View style={styles.statusIndicator} />
+          <Text style={styles.audioArtworkBadgeText}>AUDIO</Text>
+        </View>
+      </View>
 
-      <Text style={styles.audioTitle}>
-        Lecture audio
-      </Text>
+      <View style={styles.audioInformation}>
+        <Text style={styles.audioTitle} numberOfLines={2}>
+          {title}
+        </Text>
+        <Text style={styles.audioSubtitle}>{trackPosition}</Text>
+      </View>
 
       {status.isBuffering && (
-        <ActivityIndicator size="small" />
+        <View style={styles.audioBuffering}>
+          <ActivityIndicator size="small" color={colors.brand.accent} />
+          <Text style={styles.audioBufferingText}>
+            Chargement du flux audio...
+          </Text>
+        </View>
       )}
 
-      <Text style={styles.secondaryText}>
-        {formateDuration(status.currentTime)}
-        {' / '}
-        {formateDuration(status.duration)}
-      </Text>
+      <View style={styles.audioTimeline}>
+        <Pressable
+          accessibilityRole="adjustable"
+          accessibilityLabel="Position dans la piste audio"
+          accessibilityValue={{
+            min: 0,
+            max: Math.floor(status.duration || 0),
+            now: Math.floor(status.currentTime || 0),
+          }}
+          accessibilityHint="Touchez la barre pour changer la position de lecture."
+          disabled={!status.isLoaded || status.duration <= 0}
+          onLayout={(event) => {
+            setProgressWidth(event.nativeEvent.layout.width);
+          }}
+          onPress={handleProgressPress}
+          style={styles.audioProgressTouchArea}
+        >
+          <View style={styles.audioProgressTrack}>
+            <View
+              style={[
+                styles.audioProgressFill,
+                { width: `${progress}%` },
+              ]}
+            />
+          </View>
+          <View
+            style={[
+              styles.audioProgressThumb,
+              { left: `${progress}%` },
+            ]}
+          />
+        </Pressable>
+
+        <View style={styles.audioTimeLabels}>
+          <Text style={styles.audioTime}>
+            {formateDuration(status.currentTime)}
+          </Text>
+          <Text style={styles.audioTime}>
+            {formateDuration(status.duration)}
+          </Text>
+        </View>
+      </View>
 
       <View style={styles.audioControls}>
         <Pressable
-          onPress={onSeekBackward}
-          disabled={!status.isLoaded}
-          style={styles.secondaryButton}
+          accessibilityRole="button"
+          accessibilityLabel="Piste précédente"
+          accessibilityState={{ disabled: !canPlayPrevious }}
+          onPress={onPrevious}
+          disabled={!canPlayPrevious}
+          style={({ pressed }) => [
+            styles.trackButton,
+            !canPlayPrevious && styles.controlDisabled,
+            pressed && canPlayPrevious && styles.pressed,
+          ]}
         >
-          <Text style={styles.secondaryButtonText}>
-            -10 s
-          </Text>
+          <SkipBack size={25} color={colors.text.primary} />
         </Pressable>
 
         <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={playbackLabel}
+          accessibilityState={{ disabled: !status.isLoaded }}
           onPress={onPlayback}
           disabled={!status.isLoaded}
-          style={styles.playButton}
+          android_ripple={{ color: 'rgba(255,255,255,0.2)' }}
+          style={({ pressed }) => [
+            styles.playButton,
+            !status.isLoaded && styles.controlDisabled,
+            pressed && status.isLoaded && styles.playButtonPressed,
+          ]}
         >
-          <Text style={styles.playButtonText}>
-            {playbackLabel}
-          </Text>
+          {status.playing ? (
+            <Pause
+              size={25}
+              color={colors.text.primary}
+              fill={colors.text.primary}
+            />
+          ) : (
+            <Play
+              size={25}
+              color={colors.text.primary}
+              fill={colors.text.primary}
+            />
+          )}
         </Pressable>
 
         <Pressable
-          onPress={onSeekForward}
-          disabled={!status.isLoaded}
-          style={styles.secondaryButton}
+          accessibilityRole="button"
+          accessibilityLabel="Piste suivante"
+          accessibilityState={{ disabled: !canPlayNext }}
+          onPress={onNext}
+          disabled={!canPlayNext}
+          style={({ pressed }) => [
+            styles.trackButton,
+            !canPlayNext && styles.controlDisabled,
+            pressed && canPlayNext && styles.pressed,
+          ]}
         >
-          <Text style={styles.secondaryButtonText}>
-            +10 s
-          </Text>
+          <SkipForward size={25} color={colors.text.primary} />
         </Pressable>
       </View>
 
       {Boolean(status.error) && (
-        <Text style={styles.errorText}>
-          {status.error}
-        </Text>
+        <View style={styles.audioError}>
+          <AlertCircle size={17} color={colors.status.error} />
+          <Text style={styles.errorText}>{status.error}</Text>
+        </View>
       )}
     </View>
   );
 }
 
-function PlayerError({
-  message,
-  onFallback,
-}: PlayerErrorProps) {
+function PlayerError({ message, onFallback }: PlayerErrorProps) {
   return (
     <View style={styles.errorContainer}>
-      <Text style={styles.errorTitle}>
-        Lecture impossible
-      </Text>
-
-      <Text style={styles.errorText}>
-        {message}
-      </Text>
-
+      <View style={styles.errorIconContainer}>
+        <AlertCircle size={22} color={colors.status.error} />
+      </View>
+      <View style={styles.errorContent}>
+        <Text style={styles.errorTitle}>Lecture impossible</Text>
+        <Text style={styles.errorText}>{message}</Text>
+      </View>
       {onFallback && (
         <Pressable
+          accessibilityRole="button"
           onPress={onFallback}
-          style={styles.fallbackButton}
+          android_ripple={{ color: 'rgba(255,255,255,0.12)' }}
+          style={({ pressed }) => [
+            styles.fallbackButton,
+            pressed && styles.pressed,
+          ]}
         >
-          <Text style={styles.fallbackButtonText}>
-            Basculer vers HTTP
-          </Text>
+          <Text style={styles.fallbackButtonText}>Basculer vers HTTP</Text>
         </Pressable>
       )}
+    </View>
+  );
+}
+
+function LoadingState() {
+  return (
+    <View style={styles.stateContainer}>
+      <ActivityIndicator size="large" color={colors.brand.accent} />
+      <Text style={styles.stateTitle}>Chargement du média</Text>
+      <Text style={styles.stateDescription}>
+        Récupération du média et préparation de la session de lecture...
+      </Text>
     </View>
   );
 }
 
 export default function PlayerScreen() {
   const router = useRouter();
+  const { mediaId } = useLocalSearchParams<{ mediaId?: string }>();
 
-  const { mediaId } = useLocalSearchParams<{
-    mediaId: string;
-  }>();
+  const mediaIdValue = typeof mediaId === 'string' ? mediaId : undefined;
 
-  const [context, setContext] =
-    useState<PlaybackContext | null>(null);
+  const {
+    data: media,
+    isLoading: mediaLoading,
+    error: mediaError,
+  } = useGetMediaQuery(mediaIdValue ?? '', {
+    skip: !mediaIdValue,
+  });
 
+  const audioArgs = media?.type === 'audio'
+    ? {
+        serverId: media.serverId,
+        type: 'audio' as const,
+        pageSize: 100,
+      }
+    : undefined;
+
+  const { data: audioPage } = useListMediaQuery(audioArgs, {
+    skip: !media || media.type !== 'audio',
+  });
+
+  const [createStream] = useCreateStreamMutation();
+  const [stopStream] = useStopStreamMutation();
+
+  const [session, setSession] = useState<StreamSession | null>(null);
   const [selectedProtocol, setSelectedProtocol] =
-    useState<VideoProtocol>('hls_vod');
-
-  const [loading, setLoading] = useState(true);
-
-  const [error, setError] =
-    useState<string | null>(null);
+    useState<VideoProtocol>('http');
+  const [isStarting, setIsStarting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const videoPlayer = useVideoPlayer(null);
   const audioPlayer = useAudioPlayer(null);
@@ -554,72 +625,103 @@ export default function PlayerScreen() {
     'statusChange',
     { status: videoPlayer.status },
   );
-
   const audioStatus = useAudioPlayerStatus(audioPlayer);
 
-  // Chargement initial du média.
-  useEffect(() => {
-    let isActive = true;
+  const sessionIdRef = useRef<string | null>(null);
+  const requestIdRef = useRef(0);
+  const loadedMediaIdRef = useRef<string | null>(null);
 
-    const execute = async () => {
-      setLoading(true);
+  const openStream = useCallback(
+    async (mode: StreamMode): Promise<void> => {
+      if (!media) return;
+
+      const requestId = ++requestIdRef.current;
+
+      setIsStarting(true);
       setError(null);
-      setContext(null);
 
       try {
-        const result = await loadPlaybackContext(mediaId);
+        const next = await createStream({
+          mediaId: media.id,
+          preferredMode: mode,
+        }).unwrap();
 
-        if (!isActive) return;
-
-        if (result.media.type === 'video') {
-          setSelectedProtocol(
-            getInitialProtocol(result.media),
-          );
+        if (requestId !== requestIdRef.current) {
+          void stopStream(next.id).unwrap().catch(() => undefined);
+          return;
         }
 
-        setContext(result);
-      } catch (cause: unknown) {
-        if (!isActive) return;
+        const previousId = sessionIdRef.current;
+        sessionIdRef.current = next.id;
+        setSession(next);
 
+        if (next.mode) {
+          setSelectedProtocol(next.mode);
+        }
+
+        if (previousId && previousId !== next.id) {
+          void stopStream(previousId).unwrap().catch(() => undefined);
+        }
+      } catch (cause: unknown) {
+        if (requestId !== requestIdRef.current) return;
         setError(
-          getErrorMessage(
+          resolveErrorMessage(
             cause,
-            'Impossible de charger le média.',
+            'Impossible de préparer la session de lecture.',
           ),
         );
       } finally {
-        if (isActive) {
-          setLoading(false);
+        if (requestId === requestIdRef.current) {
+          setIsStarting(false);
         }
       }
-    };
-
-    void execute();
-
-    return () => {
-      isActive = false;
-    };
-  }, [mediaId]);
+    },
+    [createStream, media, stopStream],
+  );
 
   useEffect(() => {
-    if (!context) return;
+    if (!media || loadedMediaIdRef.current === media.id) return;
+
+    loadedMediaIdRef.current = media.id;
+    setSession(null);
+    setSelectedProtocol(getInitialProtocol(media.paths));
+    setError(null);
+
+    void openStream('auto');
+  }, [media, openStream]);
+
+  useEffect(() => {
+    return () => {
+      const streamId = sessionIdRef.current;
+
+      if (!streamId) return;
+
+      sessionIdRef.current = null;
+      void stopStream(streamId).unwrap().catch(() => undefined);
+    };
+  }, [stopStream]);
+
+  const streamUrl = session?.streamUrl ?? null;
+
+  useEffect(() => {
+    if (!media || !streamUrl) return;
 
     let isActive = true;
 
     const execute = async () => {
       try {
         await startPlayback(
-          context,
+          media,
           selectedProtocol,
+          streamUrl,
           videoPlayer,
           audioPlayer,
           () => isActive,
         );
       } catch (cause: unknown) {
         if (!isActive) return;
-
         setError(
-          getErrorMessage(
+          resolveErrorMessage(
             cause,
             'Impossible de démarrer la lecture.',
           ),
@@ -635,373 +737,845 @@ export default function PlayerScreen() {
       audioPlayer.pause();
     };
   }, [
-    context,
-    selectedProtocol,
-    videoPlayer,
     audioPlayer,
+    media,
+    selectedProtocol,
+    streamUrl,
+    videoPlayer,
   ]);
 
-  const handleSelectProtocol = (
-    protocol: VideoProtocol,
-  ) => {
-    if (
-      !context?.media.paths[protocol] ||
-      !context.catalogue.protocols[protocol]
-    ) {
+  const handleSelectProtocol = (protocol: VideoProtocol): void => {
+    if (!media?.paths[protocol] || isStarting) {
       return;
     }
 
     setError(null);
-    setSelectedProtocol(protocol);
+    void openStream(protocol);
   };
 
   const handleUseHttp = () => {
-    if (!context?.media.paths.http) return;
-
-    setError(null);
-    setSelectedProtocol('http');
+    handleSelectProtocol('http');
   };
 
-  const handleRtspError = useCallback(
-    (message: string) => {
-      setError(message);
-    },
-    [],
-  );
+  const handleRtspError = useCallback((message: string) => {
+    setError(message);
+  }, []);
 
   const handleAudioPlayback = () => {
     if (audioStatus.playing) {
       audioPlayer.pause();
       return;
     }
-
     audioPlayer.play();
   };
 
-  const handleSeekBackward = () => {
-    const position = Math.max(
-      0,
-      audioStatus.currentTime - 10,
-    );
-
+  const handleAudioSeek = (position: number) => {
     void audioPlayer.seekTo(position);
   };
 
-  const handleSeekForward = () => {
-    const position = Math.min(
-      audioStatus.duration,
-      audioStatus.currentTime + 10,
-    );
+  const handleBack = () => router.back();
 
-    void audioPlayer.seekTo(position);
-  };
-
-  const canUseHttpFallback = Boolean(
-    context?.media.type === 'video' &&
-    selectedProtocol !== 'http' &&
-    context?.media.paths.http,
-  );
-
-  if (loading) {
+  if (mediaLoading || (!media && !mediaError)) {
     return (
-      <View style={styles.fullStateContainer}>
-        <ActivityIndicator size="large" />
-
-        <Text style={styles.secondaryText}>
-          Chargement du média...
-        </Text>
-      </View>
+      <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
+        <LoadingState />
+      </SafeAreaView>
     );
   }
 
-  if (!context) {
+  if (!media) {
     return (
-      <View style={styles.container}>
-        <PlayerError
-          message={error ?? 'Impossible de charger le média.'}
-        />
-
-        <Pressable
-          onPress={() => router.back()}
-          style={styles.backButton}
-        >
-          <Text style={styles.backButtonText}>
-            ← Retour
-          </Text>
-        </Pressable>
-      </View>
+      <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
+        <View style={styles.errorScreen}>
+          <PlayerHeader statusLabel="ERREUR" onBack={handleBack} />
+          <View style={styles.errorScreenContent}>
+            <PlayerError
+              message={getApiErrorMessage(
+                mediaError,
+                'Impossible de charger le média.',
+              )}
+            />
+            <Pressable
+              accessibilityRole="button"
+              onPress={handleBack}
+              android_ripple={{ color: 'rgba(255,255,255,0.08)' }}
+              style={({ pressed }) => [
+                styles.secondaryBackButton,
+                pressed && styles.pressed,
+              ]}
+            >
+              <ArrowLeft size={17} color={colors.text.primary} />
+              <Text style={styles.secondaryBackButtonText}>
+                Retour au catalogue
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      </SafeAreaView>
     );
   }
-
-  const { media, serverName, catalogue } = context;
 
   const isVideo = media.type === 'video';
-
   const isLive = isVideo && selectedProtocol === 'hls';
-
   const isWebRtc = isVideo && selectedProtocol === 'webrtc';
-
   const isRtsp = isVideo && selectedProtocol === 'rtsp';
+  const statusLabel = getPlaybackStatusLabel(media, selectedProtocol);
+  const serverName = media.serverName ?? 'Serveur local';
+
+  const audioTracks = audioPage?.items ?? [];
+  const audioTrackIndex = audioTracks.findIndex(
+    (item) => item.id === media.id,
+  );
+  const previousAudioTrack = audioTrackIndex > 0
+    ? audioTracks[audioTrackIndex - 1]
+    : undefined;
+  const nextAudioTrack =
+    audioTrackIndex >= 0 && audioTrackIndex < audioTracks.length - 1
+      ? audioTracks[audioTrackIndex + 1]
+      : undefined;
+
+  const navigateToAudioTrack = (track: MediaItem | undefined) => {
+    if (!track) return;
+    audioPlayer.pause();
+    setError(null);
+    router.replace({
+      pathname: '/player/[mediaId]',
+      params: { mediaId: track.id },
+    });
+  };
+
+  const trackPosition = audioTrackIndex >= 0
+    ? `Piste ${audioTrackIndex + 1} sur ${audioTracks.length} · ${serverName}`
+    : `Bibliothèque audio · ${serverName}`;
+
+  const canUseHttpFallback = Boolean(
+    isVideo &&
+    selectedProtocol !== 'http' &&
+    media.paths.http,
+  );
+
+  const videoLoading = isStarting || videoStatus.status === 'loading';
 
   return (
-    <ScrollView contentContainerStyle={styles.container}>
-      <Pressable
-        onPress={() => router.back()}
-        style={styles.backButton}
+    <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
       >
-        <Text style={styles.backButtonText}>
-          ← Retour
-        </Text>
-      </Pressable>
+        <PlayerHeader statusLabel={statusLabel} onBack={handleBack} />
 
-      <View style={styles.content}>
-        <Text style={styles.serverName}>
-          Serveur : {serverName}
-        </Text>
+        <View style={styles.content}>
+          <View style={styles.mediaInformation}>
+            <View style={styles.serverBadge}>
+              <Server size={13} color={colors.text.secondary} />
+              <Text style={styles.serverName} numberOfLines={1}>
+                {serverName}
+              </Text>
+            </View>
 
-        <Text style={styles.title}>
-          {media.title}
-        </Text>
+            <Text style={styles.title}>{media.title}</Text>
 
-        <Text style={styles.secondaryText}>
-          {isVideo ? 'Vidéo' : 'Audio'}
-          {' · '}
+            <View style={styles.mediaMetadata}>
+              <View style={styles.mediaTypeBadge}>
+                {isVideo ? (
+                  <Video size={14} color={colors.brand.accent} />
+                ) : (
+                  <Music2 size={14} color={colors.brand.accent} />
+                )}
+                <Text style={styles.mediaTypeText}>
+                  {isVideo ? 'VIDÉO' : 'AUDIO'}
+                </Text>
+              </View>
+              <View style={styles.metadataSeparator} />
+              <Text style={styles.secondaryText}>
+                {isLive ? 'Diffusion continue' : formateDuration(media.duration)}
+              </Text>
+            </View>
+          </View>
 
-          {isLive
-            ? 'Diffusion continue'
-            : formateDuration(media.duration)}
-        </Text>
+          <View style={styles.playerSection}>
+            {isVideo ? (
+              streamUrl ? (
+                <VideoContent
+                  media={media}
+                  protocol={selectedProtocol}
+                  streamUrl={streamUrl}
+                  player={videoPlayer}
+                  loading={videoLoading}
+                  onRtspError={handleRtspError}
+                />
+              ) : (
+                <View style={styles.videoUnavailable}>
+                  {isStarting ? (
+                    <ActivityIndicator
+                      size="large"
+                      color={colors.brand.accent}
+                    />
+                  ) : (
+                    <AlertCircle size={24} color={colors.status.error} />
+                  )}
+                  <Text style={styles.errorText}>
+                    {isStarting
+                      ? 'Préparation de la session de lecture...'
+                      : 'Aucune session de lecture active.'}
+                  </Text>
+                </View>
+              )
+            ) : streamUrl ? (
+              <AudioContent
+                status={audioStatus}
+                title={media.title}
+                trackPosition={trackPosition}
+                canPlayPrevious={Boolean(previousAudioTrack)}
+                canPlayNext={Boolean(nextAudioTrack)}
+                onPlayback={handleAudioPlayback}
+                onPrevious={() => navigateToAudioTrack(previousAudioTrack)}
+                onNext={() => navigateToAudioTrack(nextAudioTrack)}
+                onSeek={handleAudioSeek}
+              />
+            ) : (
+              <View style={styles.audioContainer}>
+                {isStarting ? (
+                  <ActivityIndicator
+                    size="large"
+                    color={colors.brand.accent}
+                  />
+                ) : (
+                  <AlertCircle size={24} color={colors.status.error} />
+                )}
+                <Text style={styles.audioSubtitle}>
+                  {isStarting
+                    ? 'Préparation de la session audio...'
+                    : 'Aucune session audio active.'}
+                </Text>
+              </View>
+            )}
+          </View>
 
-        {isVideo && (
-          <ProtocolSelector
-            media={media}
-            catalogue={catalogue}
-            selectedProtocol={selectedProtocol}
-            disabled={videoStatus.status === 'loading'}
-            onSelect={handleSelectProtocol}
-          />
-        )}
-
-        {isVideo ? (
-          <VideoContent
-            context={context}
-            protocol={selectedProtocol}
-            player={videoPlayer}
-            loading={videoStatus.status === 'loading'}
-            onRtspError={handleRtspError}
-          />
-        ) : (
-          <AudioContent
-            status={audioStatus}
-            onPlayback={handleAudioPlayback}
-            onSeekBackward={handleSeekBackward}
-            onSeekForward={handleSeekForward}
-          />
-        )}
-
-        {Boolean(error) && (
-          <PlayerError
-            message={error ?? ''}
-            onFallback={
-              canUseHttpFallback
-                ? handleUseHttp
-                : undefined
-            }
-          />
-        )}
-
-        {isVideo &&
-          !isWebRtc &&
-          !isRtsp &&
-          videoStatus.status === 'error' && (
-            <Text style={styles.errorText}>
-              Le lecteur vidéo a rencontré une erreur.
-            </Text>
+          {isVideo && (
+            <ProtocolSelector
+              media={media}
+              selectedProtocol={selectedProtocol}
+              disabled={isStarting || videoStatus.status === 'loading'}
+              onSelect={handleSelectProtocol}
+            />
           )}
-      </View>
-    </ScrollView>
+
+          {Boolean(error) && (
+            <PlayerError
+              message={error ?? ''}
+              onFallback={canUseHttpFallback ? handleUseHttp : undefined}
+            />
+          )}
+
+          {isVideo &&
+            !isWebRtc &&
+            !isRtsp &&
+            videoStatus.status === 'error' && (
+              <View style={styles.videoErrorMessage}>
+                <AlertCircle size={16} color={colors.status.error} />
+                <Text style={styles.errorText}>
+                  Le lecteur vidéo a rencontré une erreur.
+                </Text>
+              </View>
+            )}
+
+          <View style={styles.connectionInformation}>
+            <View style={styles.connectionIcon}>
+              <Server size={17} color={colors.brand.accent} />
+            </View>
+            <View style={styles.connectionTextContainer}>
+              <Text style={styles.connectionTitle}>
+                Connexion LAN directe
+              </Text>
+              <Text style={styles.connectionDescription}>
+                Session de lecture contrôlée par l’API et diffusée depuis votre
+                serveur local.
+              </Text>
+            </View>
+            <View style={styles.connectionStatus}>
+              <View style={styles.connectionStatusDot} />
+            </View>
+          </View>
+        </View>
+
+        <View style={styles.footer}>
+          <Text style={styles.footerText}>SPOTYTUBE</Text>
+          <View style={styles.footerSeparator} />
+          <Text style={styles.footerText}>OBSIDIAN STREAM ENGINE</Text>
+        </View>
+      </ScrollView>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flexGrow: 1,
-    padding: 20,
-    backgroundColor: '#101827',
-  },
-  content: {
-    gap: 16,
-  },
-  fullStateContainer: {
+  safeArea: {
     flex: 1,
-    minHeight: 250,
-    justifyContent: 'center',
+    backgroundColor: colors.background.primary,
+  },
+  scrollContent: {
+    flexGrow: 1,
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.md,
+    paddingBottom: spacing.xxl,
+  },
+  header: {
+    minHeight: 54,
+    flexDirection: 'row',
     alignItems: 'center',
-    gap: 14,
-    backgroundColor: '#101827',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+    marginBottom: spacing.xxl,
   },
   backButton: {
-    alignSelf: 'flex-start',
-    paddingVertical: 10,
-    marginBottom: 20,
-  },
-  backButtonText: {
-    color: '#93C5FD',
-    fontSize: 16,
-    fontWeight: '600',
-  },
-  serverName: {
-    color: '#94A3B8',
-    fontSize: 13,
-  },
-  title: {
-    color: '#FFFFFF',
-    fontSize: 23,
-    fontWeight: '700',
-  },
-  secondaryText: {
-    color: '#94A3B8',
-    fontSize: 14,
-  },
-  sectionTitle: {
-    color: '#FFFFFF',
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  protocolSection: {
-    gap: 10,
-  },
-  protocolControls: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  protocolButton: {
-    minWidth: 85,
+    width: 42,
+    height: 42,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 4,
-    paddingVertical: 11,
-    paddingHorizontal: 15,
+    borderRadius: radius.medium,
     borderWidth: 1,
-    borderColor: '#475569',
-    borderRadius: 9,
-    backgroundColor: '#1E293B',
+    borderColor: colors.background.border,
+    backgroundColor: colors.background.secondary,
+    overflow: 'hidden',
   },
-  protocolButtonActive: {
-    borderColor: '#3B82F6',
-    backgroundColor: '#1D4ED8',
+  statusBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.xs,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: 'rgba(225, 6, 0, 0.35)',
+    backgroundColor: 'rgba(225, 6, 0, 0.10)',
   },
-  protocolButtonDisabled: {
-    opacity: 0.45,
+  statusIndicator: {
+    width: 7,
+    height: 7,
+    borderRadius: radius.pill,
+    backgroundColor: colors.brand.accent,
   },
-  protocolButtonText: {
-    color: '#CBD5E1',
-    fontSize: 13,
-    fontWeight: '600',
+  statusBadgeText: {
+    color: colors.text.primary,
+    fontSize: 9,
+    fontWeight: '700',
+    letterSpacing: 0.8,
   },
-  protocolButtonTextActive: {
-    color: '#FFFFFF',
+  content: {
+    gap: spacing.xl,
   },
-  protocolDescription: {
-    color: '#94A3B8',
+  mediaInformation: {
+    gap: spacing.sm,
+  },
+  serverBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: spacing.xs,
+    maxWidth: '100%',
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    borderRadius: radius.small,
+    backgroundColor: colors.background.secondary,
+  },
+  serverName: {
+    flexShrink: 1,
+    color: colors.text.secondary,
     fontSize: 12,
+    fontWeight: '500',
   },
-  disabledText: {
-    color: '#94A3B8',
+  title: {
+    color: colors.text.primary,
+    fontSize: 25,
+    fontWeight: '700',
+    lineHeight: 32,
+  },
+  mediaMetadata: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  mediaTypeBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+  },
+  mediaTypeText: {
+    color: colors.text.secondary,
     fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.7,
   },
-  videoContainer: {
+  metadataSeparator: {
+    width: 4,
+    height: 4,
+    borderRadius: radius.pill,
+    backgroundColor: colors.text.muted,
+  },
+  secondaryText: {
+    color: colors.text.secondary,
+    fontSize: 13,
+  },
+  playerSection: {
+    width: '100%',
+  },
+  videoFrame: {
     width: '100%',
     overflow: 'hidden',
-    borderRadius: 12,
-    backgroundColor: '#000000',
-  },
-  video: {
-    width: '100%',
-    maxHeight: 420,
+    borderRadius: radius.large,
+    borderWidth: 1,
+    borderColor: colors.background.border,
+    backgroundColor: colors.background.primary,
   },
   loadingOverlay: {
     ...StyleSheet.absoluteFill,
     justifyContent: 'center',
     alignItems: 'center',
-    gap: 10,
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    gap: spacing.md,
+    backgroundColor: 'rgba(0, 0, 0, 0.72)',
   },
   loadingText: {
-    color: '#FFFFFF',
-    fontSize: 14,
+    color: colors.text.primary,
+    fontSize: 13,
+    fontWeight: '500',
+  },
+  videoUnavailable: {
+    aspectRatio: VIDEO_ASPECT_RATIO,
+    width: '100%',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.md,
+    padding: spacing.lg,
+    borderRadius: radius.large,
+    backgroundColor: colors.background.secondary,
+  },
+  protocolSection: {
+    gap: spacing.md,
+    padding: spacing.lg,
+    borderRadius: radius.large,
+    borderWidth: 1,
+    borderColor: colors.background.border,
+    backgroundColor: colors.background.secondary,
+  },
+  sectionHeading: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  sectionIcon: {
+    width: 36,
+    height: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: radius.medium,
+    backgroundColor: 'rgba(225, 6, 0, 0.12)',
+  },
+  sectionHeadingText: {
+    flex: 1,
+    gap: 2,
+  },
+  sectionTitle: {
+    color: colors.text.primary,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  sectionSubtitle: {
+    color: colors.text.muted,
+    fontSize: 11,
+  },
+  protocolControls: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
+  },
+  protocolButton: {
+    flexGrow: 1,
+    flexBasis: '29%',
+    minWidth: 88,
+    minHeight: 64,
+    justifyContent: 'center',
+    gap: spacing.xs,
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.sm,
+    borderWidth: 1,
+    borderColor: colors.background.border,
+    borderRadius: radius.medium,
+    backgroundColor: colors.background.elevated,
+    overflow: 'hidden',
+  },
+  protocolButtonActive: {
+    borderColor: colors.brand.primary,
+    backgroundColor: 'rgba(225, 6, 0, 0.12)',
+  },
+  protocolButtonDisabled: {
+    opacity: 0.42,
+  },
+  protocolButtonTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.xs,
+  },
+  protocolButtonText: {
+    color: colors.text.secondary,
+    fontSize: 12,
+    fontWeight: '700',
+    letterSpacing: 0.2,
+  },
+  protocolButtonTextActive: {
+    color: colors.text.primary,
+  },
+  protocolAvailability: {
+    color: colors.text.muted,
+    fontSize: 10,
+  },
+  protocolAvailabilityActive: {
+    color: colors.brand.accent,
+  },
+  protocolDescriptionContainer: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.sm,
+    paddingTop: spacing.xs,
+  },
+  descriptionIndicator: {
+    width: 3,
+    minHeight: 27,
+    borderRadius: radius.pill,
+    backgroundColor: colors.brand.primary,
+  },
+  protocolDescription: {
+    flex: 1,
+    color: colors.text.secondary,
+    fontSize: 12,
+    lineHeight: 19,
+  },
+  disabledText: {
+    color: colors.text.muted,
   },
   audioContainer: {
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 20,
-    paddingVertical: 40,
-    paddingHorizontal: 16,
-    borderRadius: 12,
-    backgroundColor: '#1E293B',
+    gap: spacing.xl,
+    padding: spacing.xl,
+    borderRadius: radius.large,
+    borderWidth: 1,
+    borderColor: colors.background.border,
+    backgroundColor: colors.background.secondary,
   },
-  audioSymbol: {
-    color: '#60A5FA',
-    fontSize: 76,
+  audioArtwork: {
+    width: 190,
+    height: 190,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: radius.extraLarge,
+    borderWidth: 1,
+    borderColor: colors.background.border,
+    backgroundColor: colors.background.elevated,
+  },
+  audioArtworkInner: {
+    width: 142,
+    height: 142,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: radius.extraLarge,
+    borderWidth: 1,
+    borderColor: 'rgba(225, 6, 0, 0.3)',
+    backgroundColor: 'rgba(225, 6, 0, 0.08)',
+  },
+  audioArtworkBadge: {
+    position: 'absolute',
+    bottom: spacing.sm,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    borderRadius: radius.pill,
+    backgroundColor: colors.background.card,
+  },
+  audioArtworkBadgeText: {
+    color: colors.text.secondary,
+    fontSize: 9,
+    fontWeight: '700',
+    letterSpacing: 0.8,
+  },
+  audioInformation: {
+    width: '100%',
+    alignItems: 'center',
+    gap: spacing.xs,
   },
   audioTitle: {
-    color: '#FFFFFF',
-    fontSize: 18,
-    fontWeight: '600',
+    color: colors.text.primary,
+    fontSize: 19,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  audioSubtitle: {
+    color: colors.text.muted,
+    fontSize: 12,
+    textAlign: 'center',
+  },
+  audioBuffering: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  audioBufferingText: {
+    color: colors.text.secondary,
+    fontSize: 12,
+  },
+  audioTimeline: {
+    width: '100%',
+    gap: spacing.sm,
+  },
+  audioProgressTouchArea: {
+    width: '100%',
+    height: 26,
+    justifyContent: 'center',
+  },
+  audioProgressTrack: {
+    height: 5,
+    overflow: 'hidden',
+    borderRadius: radius.pill,
+    backgroundColor: colors.background.border,
+  },
+  audioProgressFill: {
+    height: '100%',
+    borderRadius: radius.pill,
+    backgroundColor: colors.brand.primary,
+  },
+  audioProgressThumb: {
+    position: 'absolute',
+    top: 8,
+    width: 10,
+    height: 10,
+    marginLeft: -5,
+    borderRadius: radius.pill,
+    borderWidth: 2,
+    borderColor: colors.text.primary,
+    backgroundColor: colors.brand.accent,
+  },
+  audioTimeLabels: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+  },
+  audioTime: {
+    color: colors.text.muted,
+    fontSize: 11,
+    fontWeight: '500',
   },
   audioControls: {
+    width: '100%',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    flexWrap: 'wrap',
-    gap: 12,
+    gap: spacing.xxl,
+  },
+  trackButton: {
+    width: 54,
+    height: 54,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: radius.pill,
+    backgroundColor: colors.background.elevated,
+    overflow: 'hidden',
   },
   playButton: {
-    backgroundColor: '#2563EB',
-    paddingVertical: 13,
-    paddingHorizontal: 22,
-    borderRadius: 10,
+    width: 66,
+    height: 66,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: radius.pill,
+    backgroundColor: colors.brand.primary,
+    overflow: 'hidden',
   },
-  playButtonText: {
-    color: '#FFFFFF',
-    fontWeight: '700',
+  playButtonPressed: {
+    opacity: 0.8,
+    transform: [{ scale: 0.96 }],
   },
-  secondaryButton: {
-    backgroundColor: '#334155',
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-    borderRadius: 10,
+  controlDisabled: {
+    opacity: 0.4,
   },
-  secondaryButtonText: {
-    color: '#FFFFFF',
-    fontWeight: '600',
+  audioError: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    padding: spacing.sm,
+    borderRadius: radius.medium,
+    backgroundColor: 'rgba(220, 38, 38, 0.10)',
   },
   errorContainer: {
-    gap: 12,
-    padding: 16,
-    borderRadius: 10,
-    backgroundColor: '#3F1D2A',
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: spacing.md,
+    padding: spacing.lg,
+    borderRadius: radius.large,
+    borderWidth: 1,
+    borderColor: 'rgba(220, 38, 38, 0.3)',
+    backgroundColor: 'rgba(220, 38, 38, 0.08)',
+  },
+  errorIconContainer: {
+    width: 38,
+    height: 38,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: radius.medium,
+    backgroundColor: 'rgba(220, 38, 38, 0.12)',
+  },
+  errorContent: {
+    flex: 1,
+    minWidth: 150,
+    gap: spacing.xs,
   },
   errorTitle: {
-    color: '#F87171',
-    fontSize: 18,
+    color: colors.status.error,
+    fontSize: 14,
     fontWeight: '700',
   },
   errorText: {
-    color: '#FCA5A5',
-    fontSize: 14,
-    textAlign: 'center',
+    color: colors.text.secondary,
+    fontSize: 12,
+    lineHeight: 18,
   },
   fallbackButton: {
     alignSelf: 'flex-start',
-    paddingVertical: 10,
-    paddingHorizontal: 14,
-    borderRadius: 8,
-    backgroundColor: '#2563EB',
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.medium,
+    backgroundColor: colors.brand.primary,
+    overflow: 'hidden',
   },
   fallbackButtonText: {
-    color: '#FFFFFF',
+    color: colors.text.primary,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  videoErrorMessage: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    padding: spacing.md,
+    borderRadius: radius.medium,
+    backgroundColor: 'rgba(220, 38, 38, 0.08)',
+  },
+  connectionInformation: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    padding: spacing.md,
+    borderRadius: radius.large,
+    borderWidth: 1,
+    borderColor: colors.background.border,
+    backgroundColor: colors.background.secondary,
+  },
+  connectionIcon: {
+    width: 38,
+    height: 38,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: radius.medium,
+    backgroundColor: 'rgba(225, 6, 0, 0.10)',
+  },
+  connectionTextContainer: {
+    flex: 1,
+    gap: 3,
+  },
+  connectionTitle: {
+    color: colors.text.primary,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  connectionDescription: {
+    color: colors.text.muted,
+    fontSize: 10,
+    lineHeight: 15,
+  },
+  connectionStatus: {
+    width: 9,
+    height: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: radius.pill,
+    backgroundColor: 'rgba(34, 197, 94, 0.15)',
+  },
+  connectionStatusDot: {
+    width: 5,
+    height: 5,
+    borderRadius: radius.pill,
+    backgroundColor: '#22C55E',
+  },
+  footer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.sm,
+    paddingTop: spacing.xxl,
+  },
+  footerText: {
+    color: colors.text.muted,
+    fontSize: 9,
     fontWeight: '600',
+    letterSpacing: 1,
+  },
+  footerSeparator: {
+    width: 3,
+    height: 3,
+    borderRadius: radius.pill,
+    backgroundColor: colors.text.muted,
+  },
+  stateContainer: {
+    flex: 1,
+    minHeight: 300,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.md,
+    padding: spacing.xl,
+  },
+  stateTitle: {
+    color: colors.text.primary,
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  stateDescription: {
+    maxWidth: 270,
+    color: colors.text.secondary,
+    fontSize: 12,
+    lineHeight: 19,
+    textAlign: 'center',
+  },
+  errorScreen: {
+    flex: 1,
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.md,
+  },
+  errorScreenContent: {
+    flex: 1,
+    justifyContent: 'center',
+    gap: spacing.lg,
+  },
+  secondaryBackButton: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    paddingVertical: spacing.md,
+    paddingHorizontal: spacing.lg,
+    borderRadius: radius.medium,
+    borderWidth: 1,
+    borderColor: colors.background.border,
+    backgroundColor: colors.background.secondary,
+    overflow: 'hidden',
+  },
+  secondaryBackButtonText: {
+    color: colors.text.primary,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  pressed: {
+    opacity: 0.72,
   },
 });

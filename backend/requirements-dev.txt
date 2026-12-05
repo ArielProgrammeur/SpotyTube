@@ -3,6 +3,8 @@
 # Testing
 pytest
 httpx
+# Client used by starlette.testclient (avoids its httpx deprecation warning).
+httpx2
 
 # Code quality
 ruff

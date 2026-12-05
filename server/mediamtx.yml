@@ -1,3 +1,136 @@
+
+# ==========================================
+# SPOTYTUBE - MEDIAMTX CONFIGURATION
+# Version : 1.21.4
+# ==========================================
+
 logLevel: info
+
+# ==========================================
+# API DE CONTROLE
+# Supervision des chemins et arret reel des
+# lecteurs. Ecoute uniquement en local pour
+# que l'API reste inaccessible depuis le LAN.
+# ==========================================
+
+api: true
+apiAddress: 127.0.0.1:9997
+
+# ==========================================
+# PROTOCOLES NON UTILISES
+# L'application utilise HTTP, HLS, RTSP et
+# WebRTC. Les desactiver evite des ports et
+# des certificats inutiles.
+# ==========================================
+
+rtmp: false
+srt: false
+moq: false
+
+# ==========================================
+# WEBRTC
+# ==========================================
+
+webrtc: true
+webrtcAddress: :8889
+
+webrtcAllowOrigins:
+  - "*"
+
+webrtcLocalUDPAddress: :8189
+
+# En environnement local, on annonce explicitement
+# l'adresse LAN de notre ordinateur.
+webrtcIPsFromInterfaces: false
+
+webrtcAdditionalHosts:
+  - "192.168.100.126"
+
+# ==========================================
+# HLS LIVE
+# ==========================================
+
+hls: true
+hlsAddress: :8888
+hlsAllowOrigins:
+  - "*"
+
+hlsVariant: mpegts
+hlsSegmentDuration: 2s
+hlsSegmentCount: 7
+
+# Le muxeur HLS reste sinon 60 s apres le dernier lecteur, ce qui retarde
+# l'arret de ffmpeg. 15 s suffisent : la session est deja marquee stopped.
+hlsMuxerCloseAfter: 15s
+
+# ==========================================
+# PUBLICATION DES MEDIAS
+# ==========================================
+
 paths:
-  all_others:
+
+  # ----------------------------------------
+  # WEBRTC
+  # Format : webrtc-augmentation
+  # G1 récupère automatiquement l'identifiant
+  # ----------------------------------------
+
+  "~^webrtc-([a-z0-9_]+)$":
+
+    runOnDemand: >
+      ffmpeg
+      -hide_banner
+      -loglevel warning
+      -re
+      -stream_loop -1
+      -i /media/videos/$G1.mp4
+      -map 0:v:0
+      -map 0:a:0?
+      -c:v libx264
+      -preset ultrafast
+      -tune zerolatency
+      -profile:v baseline
+      -level 3.1
+      -pix_fmt yuv420p
+      -bf 0
+      -g 60
+      -keyint_min 60
+      -sc_threshold 0
+      -crf 23
+      -c:a libopus
+      -application lowdelay
+      -b:a 96k
+      -ar 48000
+      -ac 2
+      -f rtsp
+      -rtsp_transport tcp
+      rtsp://127.0.0.1:$RTSP_PORT/$MTX_PATH
+
+    runOnDemandRestart: yes
+    runOnDemandStartTimeout: 20s
+    runOnDemandCloseAfter: 15s
+
+  # ----------------------------------------
+  # HTTP / HLS LIVE / RTSP
+  # Chemins classiques :
+  # augmentation
+  # claude_server
+  # claude_whatsap
+  # ----------------------------------------
+
+  "~^([a-z0-9_]+)$":
+
+    runOnDemand: >
+      ffmpeg
+      -hide_banner
+      -loglevel warning
+      -re
+      -stream_loop -1
+      -i /media/videos/$G1.mp4
+      -c copy
+      -f rtsp
+      rtsp://127.0.0.1:$RTSP_PORT/$G1
+
+    runOnDemandRestart: yes
+    runOnDemandStartTimeout: 15s
+    runOnDemandCloseAfter: 15s

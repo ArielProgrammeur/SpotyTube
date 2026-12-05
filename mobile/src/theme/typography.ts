@@ -1,33 +1,67 @@
 
-export const typography = {
-  fontFamily: {
-    regular: 'Geist-Regular',
-    medium: 'Geist-Medium',
-    semibold: 'Geist-SemiBold',
-    bold: 'Geist-Bold',
-  },
+import type { TextStyle } from 'react-native';
 
-  fontSize: {
-    xs: 12,
-    sm: 14,
-    md: 16,
-    lg: 18,
-    xl: 20,
-    '2xl': 24,
-    '3xl': 30,
-    '4xl': 36,
-  },
-
-  lineHeight: {
-    tight: 1.2,
-    normal: 1.5,
-    relaxed: 1.7,
-  },
-
-  fontWeight: {
-    regular: '400',
-    medium: '500',
-    semibold: '600',
-    bold: '700',
-  },
+export const fontFamilies = {
+  regular: 'Geist_400Regular',
+  medium: 'Geist_500Medium',
+  semibold: 'Geist_600SemiBold',
+  bold: 'Geist_700Bold',
 } as const;
+
+export const typography = {
+  display: {
+    fontFamily: fontFamilies.bold,
+    fontSize: 36,
+    lineHeight: 44,
+    letterSpacing: -1.2,
+  },
+  heading1: {
+    fontFamily: fontFamilies.bold,
+    fontSize: 30,
+    lineHeight: 38,
+    letterSpacing: -0.8,
+  },
+  heading2: {
+    fontFamily: fontFamilies.semibold,
+    fontSize: 24,
+    lineHeight: 32,
+    letterSpacing: -0.4,
+  },
+  heading3: {
+    fontFamily: fontFamilies.semibold,
+    fontSize: 20,
+    lineHeight: 28,
+  },
+  title: {
+    fontFamily: fontFamilies.semibold,
+    fontSize: 16,
+    lineHeight: 24,
+  },
+  body: {
+    fontFamily: fontFamilies.regular,
+    fontSize: 15,
+    lineHeight: 23,
+  },
+  bodySmall: {
+    fontFamily: fontFamilies.regular,
+    fontSize: 13,
+    lineHeight: 20,
+  },
+  label: {
+    fontFamily: fontFamilies.medium,
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  caption: {
+    fontFamily: fontFamilies.regular,
+    fontSize: 11,
+    lineHeight: 16,
+  },
+  button: {
+    fontFamily: fontFamilies.semibold,
+    fontSize: 15,
+    lineHeight: 20,
+  },
+} as const satisfies Record<string, TextStyle>;
+
+export type TypographyToken = keyof typeof typography;

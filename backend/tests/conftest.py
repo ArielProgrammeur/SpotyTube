@@ -1,15 +1,18 @@
 """Shared pytest fixtures for backend tests."""
 
+import os
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+os.environ["MEDIAMTX_API_ENABLED"] = "false"
+
+from app import models as _models  # noqa: F401
 from app.core.database import Base, get_db
 from app.main import app
-from app.modules.auth.models import RefreshSession
-from app.modules.users.models import User
 
 
 @pytest.fixture
@@ -21,9 +24,6 @@ def db_session():
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
-
-    # Ensure all models are registered in SQLAlchemy metadata.
-    _ = (User, RefreshSession)
 
     Base.metadata.create_all(bind=engine)
 
@@ -54,3 +54,23 @@ def client(db_session):
             yield test_client
     finally:
         app.dependency_overrides.pop(get_db, None)
+
+
+@pytest.fixture
+def auth_headers(client):
+    """Register a default user and return its authorization header."""
+
+    response = client.post(
+        "/api/v1/auth/register",
+        json={
+            "username": "fixture_user",
+            "email": "fixture@example.com",
+            "password": "StrongTestPassword123!",
+        },
+    )
+
+    assert response.status_code == 201, response.text
+
+    token = response.json()["access_token"]
+
+    return {"Authorization": f"Bearer {token}"}

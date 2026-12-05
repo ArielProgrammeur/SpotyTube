@@ -1,16 +1,11 @@
-
 from logging.config import fileConfig
 
-from alembic import context
 from sqlalchemy import create_engine, pool
 
+from alembic import context
+from app import models as _models  # noqa: F401
 from app.core.config import settings
 from app.core.database import Base
-
-# Import des modèles pour alimenter Base.metadata.
-from app.modules.users.models import User
-from app.modules.auth.models import RefreshSession
-
 
 config = context.config
 
